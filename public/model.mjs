@@ -284,9 +284,7 @@ export function notificationMessage(p,n,rowId,channel,today=day()){
   if(!groups.length)return {subject,text:'해당하는 Task가 없습니다.'};
   const summary=groups.map(({title,tasks})=>`${title} ${tasks.length}건`).join(' · ');
   const blocks=groups.map(({title,tasks})=>{
-    const shown=teams?tasks.slice(0,3):tasks;
-    const lines=shown.map(task=>formatTask(p,task,row.format,teams?null:form));
-    if(shown.length<tasks.length)lines.push(`외 ${tasks.length-shown.length}건`);
+    const lines=tasks.map(task=>formatTask(p,task,row.format,teams?null:form));
     return [`**${title}**`,...lines].join('\n');
   });
   return {subject,text:[summary,...blocks].join('\n\n')};

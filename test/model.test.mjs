@@ -276,8 +276,9 @@ test('one form can be reused in summary and detail schedules with channel-specif
  const teams=m.notificationMessage(p,n,summary.id,'teams',D);
  const outlook=m.notificationMessage(p,n,detail.id,'outlook',D);
  assert.match(teams.text,/오늘부터 7일 후 4건 · 완료 · 최근 7일 1건/);
- assert.match(teams.text,/외 1건/);
- assert.doesNotMatch(teams.text,/Release 4|QA notes|Review|우선순위:|Older/);
+ for(let i=1;i<=4;i++)assert.match(teams.text,new RegExp(`Release ${i}`));
+ assert.match(teams.text,/Recently due/);
+ assert.doesNotMatch(teams.text,/외 \d+건|QA notes|Review|우선순위:|Older/);
  assert.equal(outlook.subject,'업무 브리핑');
  assert.match(outlook.text,/Release 4/);
  assert.match(outlook.text,/QA notes/);
