@@ -308,7 +308,16 @@ async function mutateTasks(p,input){
   }finally{
     for(const region of regions)region.inert=false;
     taskWrite=false;
-    focus?.focus({preventScroll:true});
+    if(focus?.isConnected)focus.focus({preventScroll:true});
+    else if(modal?.kind==='task'&&planner()){
+      const current=planner();
+      const missingLabel=task?.labels.find(id=>!current.labels.some(l=>l.id===id));
+      const target=(!current.buckets.some(b=>b.id===task?.bucket)&&$('#task-bucket'))||
+        (task?.projectId&&!current.projects.some(x=>x.id===task.projectId)&&$('#task-project'))||
+        (missingLabel&&$(`[data-action="task-label-remove"][data-id="${CSS.escape(missingLabel)}"]`))||
+        $('#task-title');
+      target?.focus({preventScroll:true});
+    }
   }
 }
 function hasSettingsDrafts(){
@@ -1924,13 +1933,15 @@ document.addEventListener('keydown',e=>{
   }
   if(e.key==='Tab'&&(modal||$('#confirm'))){
     const root=$('#confirm')||$('.dialog');
+    if(!root||!$('#confirm')&&$('#popover')?.contains(document.activeElement))return;
     const candidates=$$('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],summary',root)
       .filter(el=>el.tabIndex>=0&&el.getClientRects().length&&(!el.closest('details:not([open])')||el.matches('summary')));
     const radios=candidates.filter(el=>el.type==='radio'&&el.name);
     const focusable=candidates.filter(el=>!radios.includes(el)||el.checked||
-      !radios.some(radio=>radio.name===el.name&&radio.form===el.form&&(radio.checked||radio===document.activeElement)));
+      !radios.some(radio=>radio!==el&&radio.name===el.name&&radio.form===el.form&&(radio.checked||radio===document.activeElement)));
     const first=focusable[0],last=focusable.at(-1);
-    if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}
+    if(!root.contains(document.activeElement)){e.preventDefault();(e.shiftKey?last:first)?.focus();}
+    else if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}
     else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}
   }
 });
