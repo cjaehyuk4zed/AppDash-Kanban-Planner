@@ -64,20 +64,55 @@ export function preserveTaskTrash(planner,previous,now){
   if(removed.length)moveTasksToTrash(planner,removed,now);
 }
 
-function mergeTask(current,change,conflicts){
+function validFieldValue(field,value){
+  switch(field){
+    case 'title': case 'notes': return typeof value==='string';
+    case 'start': case 'due': case 'completed':
+      try{return typeof value==='string'&&parseDate(value)===value;}catch{return false;}
+    case 'priority': return ['상','중','하'].includes(value);
+    case 'bucket': return validId(value);
+    case 'projectId': case 'completedByProject': return value===null||validId(value);
+    case 'labels': return Array.isArray(value)&&value.every(validId);
+    case 'checklist': return Array.isArray(value)&&value.every(row=>object(row)&&
+      validId(row.id)&&typeof row.text==='string'&&typeof row.done==='boolean');
+    case 'showChecklist': case 'showNotes': return typeof value==='boolean';
+    case 'order': return Number.isFinite(value);
+    default: return false;
+  }
+}
+
+function requireTaskReference(p,field,value){
+  const missing=field==='bucket'&&!p.buckets.some(item=>item.id===value)?'버킷':
+    field==='projectId'&&value!==null&&!p.projects.some(item=>item.id===value)?'목표':
+    field==='labels'&&value.some(id=>!p.labels.some(item=>item.id===id))?'레이블':null;
+  if(missing)throw Object.assign(Error(`선택한 ${missing}이 삭제되었습니다. 최신 목록에서 다시 선택하세요.`),
+    {status:409,taskReferenceChanged:true});
+}
+
+function mergeTask(p,current,change,conflicts){
   const candidate=clone(current);
   if(!object(change.fields)||!Object.keys(change.fields).length)invalid();
   for(const [field,edit] of Object.entries(change.fields)){
-    if(!taskEditFields.includes(field)||!object(edit)||!Object.hasOwn(edit,'before')||!Object.hasOwn(edit,'value'))invalid();
+    if(!taskEditFields.includes(field)||!object(edit)||!validFieldValue(field,edit.before)||!validFieldValue(field,edit.value))invalid();
+    if(edit.choice!==undefined&&!['mine','server'].includes(edit.choice))invalid();
+  }
+  const {bucket,order,...fields}=change.fields;
+  const moving=!!bucket&&bucket.before!==bucket.value;
+  if(change.orderBucket!==undefined&&!validId(change.orderBucket))invalid();
+  if(order&&!moving&&change.orderBucket!==undefined&&change.orderBucket!==current.bucket)throw unavailable();
+  // A move appends in the destination. Any accompanying order refers to the old bucket.
+  if(bucket)fields.bucket=bucket;
+  if(order&&!moving)fields.order=order;
+  for(const [field,edit] of Object.entries(fields)){
     const server=current[field]??null;
     const choice=edit.choice;
-    if(choice!==undefined&&!['mine','server'].includes(choice))invalid();
     const matches=isDeepStrictEqual(server,edit.before);
     if(!matches&&(choice!==undefined||!isDeepStrictEqual(server,edit.value))){
       conflicts.push({id:current.id,title:current.title,field,server,mine:edit.value});
       continue;
     }
     if(choice==='server')continue;
+    requireTaskReference(p,field,edit.value);
     if(field==='completedByProject'&&edit.value===null)delete candidate[field];
     else candidate[field]=edit.value;
   }
@@ -96,7 +131,7 @@ function saveChanges(p,input,now){
     seen.add(change.id);
     const current=active.get(change.id);
     if(!sameGeneration(current,change))throw unavailable();
-    const candidate=mergeTask(current,change,conflicts);
+    const candidate=mergeTask(p,current,change,conflicts);
     if(!isDeepStrictEqual(candidate,current))candidates.push(candidate);
   }
   if(conflicts.length){
@@ -118,7 +153,10 @@ function saveChanges(p,input,now){
       if(existing.createdAt!==task.createdAt)throw unavailable();
     }else{
       candidate={...task,generation:uid()};
-      if(candidate.completedByProject!==undefined||typeof task.title!=='string'||!task.title.trim())invalid();
+      if(candidate.completedByProject!==undefined||!taskEditFields.every(field=>
+        (field==='completedByProject'||field==='order')&&task[field]===undefined||validFieldValue(field,task[field])
+      )||!task.title.trim())invalid();
+      for(const field of ['bucket','projectId','labels'])requireTaskReference(p,field,task[field]);
     }
   }
   for(const task of candidates)saveTask(p,task,{now});

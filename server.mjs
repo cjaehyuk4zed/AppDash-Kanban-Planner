@@ -4,7 +4,7 @@ import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual,promisify} from 'node:util';
-import {newPlanner,changesBetween,clone,validateNotifications,notificationMessage,buildReport,day,parseDate,sorts} from './public/model.mjs';
+import {newPlanner,changesBetween,clone,validateNotifications,notificationMessage,buildReport,day,parseDate,sorts,plannerSettings} from './public/model.mjs';
 import {runtime,tick,deliver,testConnection,pendingReports,createNotificationQueue} from './engine.mjs';
 import {resolveReportFolder,testReportFolder,writeScheduledReport} from './report-files.mjs';
 import {BACKUP_LIMIT,STORE_SCHEMA,decodeWorkspace,createBackup,backupSummary,prepareImport,atomicWrite,readFolderSource,
@@ -147,11 +147,19 @@ function requireRevision(revision){if(revision!==store.revision)throw saveConfli
 function plannerVersion(id){
   return store.state.planners.some(p=>p.id===id)?(Object.hasOwn(store.plannerVersions??{},id)?store.plannerVersions[id]:store.revision):null;
 }
+function plannerMetaVersion(id){
+  return Object.hasOwn(store.plannerMetaVersions??{},id)?store.plannerMetaVersions[id]:plannerVersion(id);
+}
 function updateVersions(next){
   const before=new Map(store.state.planners.map(p=>[p.id,p]));
   next.plannerVersions=Object.fromEntries(next.state.planners.map(p=>[
     p.id,isDeepStrictEqual(before.get(p.id),p)?plannerVersion(p.id):next.revision
   ]));
+  next.plannerMetaVersions=Object.fromEntries(next.state.planners.map(p=>{
+    const previous=before.get(p.id);
+    const unchanged=previous&&previous.taskEpoch===p.taskEpoch&&isDeepStrictEqual(plannerSettings(previous),plannerSettings(p));
+    return [p.id,unchanged?plannerMetaVersion(p.id):next.revision];
+  }));
   next.uiVersion=isDeepStrictEqual(store.state.ui,next.state.ui)?store.uiVersion??store.revision:next.revision;
 }
 function checkPlannerSize(planner,version){
@@ -197,15 +205,30 @@ async function saveWorkspacePart(input){
     if(input.version!==(store.uiVersion??store.revision))throw saveConflict();
     state.ui=input.ui;
   }else if(typeof id==='string'&&input.ui===undefined){
-    if(input.version!==plannerVersion(id))throw saveConflict();
     const index=state.planners.findIndex(p=>p.id===id);
-    preserveTaskTrash(input.planner,state.planners[index],new Date().toISOString());
-    checkPlannerSize(input.planner,previousRevision+1);
-    if(index<0)state.planners.push(input.planner);
-    else state.planners[index]=input.planner;
+    const previous=state.planners[index];
+    let planner=input.planner;
+    if(input.keepServerTasks===true){
+      if(!previous||previous.deletedAt||input.metaVersion!==plannerMetaVersion(id))throw saveConflict();
+      const settings=plannerSettings(planner);
+      if(settings.deletedAt!==previous.deletedAt||settings.createdAt!==previous.createdAt||
+        !['buckets','labels','projects'].every(key=>Array.isArray(settings[key])&&previous[key].every(item=>
+          settings[key].some(next=>next?.id===item.id&&(key!=='projects'||
+            next.closed===item.closed&&next.completed===item.completed))
+        )))throw saveConflict();
+      planner={...previous,...settings};
+    }else{
+      if(input.version!==plannerVersion(id))throw saveConflict();
+      preserveTaskTrash(planner,previous,new Date().toISOString());
+    }
+    checkPlannerSize(planner,previousRevision+1);
+    if(index<0)state.planners.push(planner);
+    else state.planners[index]=planner;
   }else throw Error('저장할 Planner 또는 화면 설정을 선택하세요.');
   await saveState(state,previousRevision);
-  return {previousRevision,revision:store.revision,version:id?plannerVersion(id):store.uiVersion};
+  return {previousRevision,revision:store.revision,version:id?plannerVersion(id):store.uiVersion,...(id&&{
+    metaVersion:plannerMetaVersion(id),planner:store.state.planners.find(p=>p.id===id)??null
+  })};
 }
 async function saveTasks(input){
   const now=new Date();
@@ -229,7 +252,7 @@ async function saveTasks(input){
     await saveState(state,previousRevision,{retired:retired?new Map([[planner.id,retired]]):undefined});
   }
   return {changed,planner:store.state.planners.find(p=>p.id===planner.id),previousRevision,revision:store.revision,
-    version:plannerVersion(planner.id),savedAt:store.runtime.observedAt};
+    version:plannerVersion(planner.id),metaVersion:plannerMetaVersion(planner.id),savedAt:store.runtime.observedAt};
 }
 const notificationTests=new Map();
 function makeNotificationTest(planner,notifications,{row,channel}){
@@ -339,7 +362,7 @@ const server=http.createServer(async(req,res)=>{
     if(req.method!=='GET'&&(!['http://127.0.0.1:'+PORT,'http://localhost:'+PORT].includes(req.headers.origin)||!req.headers['content-type']?.startsWith('application/json')))return json({error:'같은 앱 화면에서 JSON 요청을 사용하세요.'},403);
     if(!store)return json({ready:false,error:'저장소를 준비하고 있습니다.'},503);
     if(route==='/api/ready'&&req.method==='GET')return json({ready:true,name:'Kanban Planner'});
-    if(route==='/api/state'&&req.method==='GET')return await exclusive(async()=>{await purgeStoredTrash();json({state:store.state,revision:store.revision,plannerVersions:Object.fromEntries(store.state.planners.map(p=>[p.id,plannerVersion(p.id)])),uiVersion:store.uiVersion??store.revision,status:{projects:true,projectLabels:true,backups:true,savedAt:store.runtime.observedAt,pending:store.runtime.pending.length,pendingReports:pendingReports(store),delivery:Object.entries(store.runtime.delivery).slice(-30).map(([key,v])=>({key,...v})),reportPath:REPORTS,nativeFolderPicker:process.platform==='win32'}});});
+    if(route==='/api/state'&&req.method==='GET')return await exclusive(async()=>{await purgeStoredTrash();json({state:store.state,revision:store.revision,plannerVersions:Object.fromEntries(store.state.planners.map(p=>[p.id,plannerVersion(p.id)])),plannerMetaVersions:Object.fromEntries(store.state.planners.map(p=>[p.id,plannerMetaVersion(p.id)])),uiVersion:store.uiVersion??store.revision,status:{projects:true,projectLabels:true,backups:true,savedAt:store.runtime.observedAt,pending:store.runtime.pending.length,pendingReports:pendingReports(store),delivery:Object.entries(store.runtime.delivery).slice(-30).map(([key,v])=>({key,...v})),reportPath:REPORTS,nativeFolderPicker:process.platform==='win32'}});});
     if(route==='/api/planner'&&req.method==='PUT'){const b=await body(req);return await exclusive(async()=>json(await saveWorkspacePart(b)));}
     if(route==='/api/tasks'&&req.method==='POST'){const b=await body(req);return await exclusive(async()=>json(await saveTasks(b)));}
     if(route==='/api/backup'&&req.method==='POST')return await backupAction(await body(req,BACKUP_LIMIT+1024),json,res);
@@ -407,7 +430,7 @@ const server=http.createServer(async(req,res)=>{
     if(route.startsWith('/reports/')){const name=decodeURIComponent(route.slice(9));if(!/^[a-zA-Z0-9_-]+\.txt$/.test(name))return json({error:'잘못된 파일 이름'},400);file=path.join(REPORTS,name);res.setHeader('Content-Disposition',`attachment; filename="${name}"`);}
     else{const files={'/':'index.html','/app.mjs':'app.mjs','/model.mjs':'model.mjs','/styles.css':'styles.css','/icon.svg':'icon.svg','/manifest.webmanifest':'manifest.webmanifest','/icon-44.png':'icon-44.png','/icon-192.png':'icon-192.png','/icon-512.png':'icon-512.png'};if(!files[route])return json({error:'찾을 수 없습니다.'},404);file=path.join(BASE,'public',files[route]);}
     try{const data=await fs.readFile(file);res.writeHead(200,{'Content-Type':mime[path.extname(file)]});res.end(data);}catch(e){if(e.code==='ENOENT')return json({error:'파일을 찾을 수 없습니다.'},404);throw e;}
-  }catch(e){if(!res.headersSent)json({error:e.message?.startsWith('ENOENT')?'파일 작업에 실패했습니다.':e.message||'처리에 실패했습니다.',...(e.notifications&&{notifications:e.notifications}),...(e.conflicts&&{conflicts:e.conflicts,taskCatalog:e.taskCatalog})},e.status||400);else res.end();}
+  }catch(e){if(!res.headersSent)json({error:e.message?.startsWith('ENOENT')?'파일 작업에 실패했습니다.':e.message||'처리에 실패했습니다.',...(e.notifications&&{notifications:e.notifications}),...(e.conflicts&&{conflicts:e.conflicts,taskCatalog:e.taskCatalog}),...(e.taskReferenceChanged&&{taskReferenceChanged:true})},e.status||400);else res.end();}
 });
 try{
   await new Promise((resolve,reject)=>{

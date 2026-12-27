@@ -1,4 +1,5 @@
 import {uid,clone,day,addDays,parseDate,newPlanner,newTask,labelName,bucketName,sorts,filtered,defaultFilters,sortTasks,saveTask,removeBucket,removeLabel,moveTask,palettes,rank,validateNotifications,newProject,projectDue,taskDue,toggleProjectCompletion,newMessageForm,newSection,sectionStatuses,dueConditions,sectionTitle,notificationFormats,projectName,projectStats,matchesProject,removeProject,projectLabelId,taskLabels,completedTasksInScope,taskReference,taskEditFields,TASK_TRASH_RETENTION} from './model.mjs';
+import {plannerSettings} from './model.mjs';
 const $=(s,root=document)=>root.querySelector(s), $$=(s,root=document)=>[...root.querySelectorAll(s)];
 const esc=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
 const icons={lock:'M6 10h12v10H6z M8 10V7a4 4 0 0 1 8 0v3 M12 14v2',goal:'M5 21V4c5-4 9 4 14 0v11c-5 4-9-4-14 0',home:'M3 10 12 3l9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z',board:'M3 4h5v16H3z M10 4h5v10h-5z M17 4h4v13h-4z',calendar:'M4 5h16v16H4z M4 10h16 M8 3v4 M16 3v4',timeline:'M4 5h10v4H4z M9 12h11v4H9z M4 3v19',chart:'M4 20V10h4v10 M10 20V4h4v16 M16 20v-7h4v7',list:'M8 6h13 M8 12h13 M8 18h13 M3 6h1 M3 12h1 M3 18h1',settings:'M9 4h6l1 4 4 1v6l-4 1-1 4H9l-1-4-4-1V9l4-1Z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0',collapse:'M4 4h16v16H4z M9 4v16 M16 9l-3 3 3 3',plus:'M12 5v14 M5 12h14',close:'M6 6l12 12 M6 18 18 6',trash:'M4 7h16 M9 7V4h6v3 M6 7l1 14h10l1-14 M10 10v7 M14 10v7',edit:'m4 16 12-12 4 4L8 20H4z M14 6l4 4',arrow:'M5 12h14 m-5-5 5 5-5 5',filter:'M4 5h16 M7 12h10 M10 19h4',sort:'M8 4v16 m-4-4 4 4 4-4 M14 5h7 M14 10h5 M14 15h3',more:'M5 12h.1 M12 12h.1 M19 12h.1',check:'m5 12 4 4L19 6',restore:'M4 10a8 8 0 1 1 1 8 M4 4v6h6',copy:'M8 8h13v13H8z M3 16V3h13',grip:'M9 5h.1 M15 5h.1 M9 12h.1 M15 12h.1 M9 19h.1 M15 19h.1'};
@@ -13,7 +14,7 @@ const check=(attr,value,label)=>`<label class="check"><input type="checkbox" ${a
 const empty=text=>`<div class="empty">${text}</div>`;
 const menus=[['projects','goal','목표','목표 진행과 일정'],['board','board','보드','버킷별 작업 흐름'],['calendar','calendar','일정','시작일과 기한 기준 캘린더'],['timeline','timeline','타임라인','Task 기간과 진행 상태 Gantt'],['chart','chart','차트','완료, 버킷, 우선순위 통계'],['list','list','전체','모든 Task 조회와 빠른 완료 처리'],['settings','settings','설정','완료 액션, 버킷, 레이블 관리']];
 menus.push(['task-trash','trash','Task 휴지통','삭제된 Task는 30일 동안 복원할 수 있습니다.']);
-let state,revision,status,selected=null,view='home',trash=false,modal=null,pop=null,task=null,notificationDrafts=new Map(),completionDrafts=new Map(),completionWrites=new Map(),formSelection=new Map(),rowSelection=new Map(),saveChain=Promise.resolve(),saveError='',saving=0,autoSaving=0,busyActions=0;
+let state,revision,status,selected=null,view='home',trash=false,modal=null,pop=null,task=null,notificationDrafts=new Map(),completionDrafts=new Map(),formSelection=new Map(),rowSelection=new Map(),saveChain=Promise.resolve(),saveError='',saving=0,autoSaving=0,busyActions=0;
 let month=day().slice(0,7),timelineStart=addDays(day(),-3),suppressClick=0,drag=null,taskDateBaseline=null,dateValidationErrors=[];
 const collapsedProjects=new Set();
 const wideProjectView=matchMedia('(min-width: 1100px)');
@@ -23,12 +24,77 @@ let includeClosedBoardProjects=false;
 let messagePreviewChannel='teams';
 const planner=()=>state.planners.find(p=>p.id===selected&&!p.deletedAt);
 function notify(message,error=false){const t=$('#toast');t.textContent=message;t.className=error?'error':'visible';clearTimeout(notify.timer);notify.timer=setTimeout(()=>{t.className='';},error?6500:2800);}
-async function api(route,method='GET',body){const res=await fetch(route,{method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});const data=await res.json();if(!res.ok){const e=Error(data.error||'요청 실패');e.data=data;throw e;}return data;}
-let savedState,plannerVersions=new Map(),uiVersion,latestKnownRevision=0,taskWrite=false;
+async function api(route,method='GET',body){const res=await fetch(route,{method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});const data=await res.json();if(!res.ok){const e=Error(data.error||'요청 실패');e.data=data;e.status=res.status;throw e;}return data;}
+let savedState,plannerVersions=new Map(),plannerMetaVersions=new Map(),uiVersion,latestKnownRevision=0,taskWrite=false;
+const failedSettings=new Map();
+const equalValue=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const plainObject=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+
+function localSettingsOn(base,draft,latest){
+  if(equalValue(base,draft))return latest;
+  if(!plainObject(base)||!plainObject(draft)||!plainObject(latest))return draft;
+  const merged={...latest};
+  for(const key of Object.keys(draft)){
+    if(!equalValue(draft[key],base[key]))merged[key]=localSettingsOn(base[key],draft[key],latest[key]);
+  }
+  return merged;
+}
+function setSettingsFailure(id,failure){
+  if(failure)failedSettings.set(id,failure);else failedSettings.delete(id);
+  saveError=failedSettings.values().next().value?.message??'';
+}
+function mergePlannerSettings(baseline,live,latest){
+  if(!live||!baseline)return latest;
+  const before=plannerSettings(baseline),draft=plannerSettings(live),current=plannerSettings(latest);
+  const settings=localSettingsOn(before,draft,current);
+  for(const key of ['buckets','projects','labels']){
+    if(equalValue(before[key],draft[key])||equalValue(before[key],current[key]))continue;
+    const old=new Map(before[key].map(item=>[item.id,item]));
+    const edited=new Map(draft[key].map(item=>[item.id,item]));
+    const merged=new Map(current[key].map(item=>[item.id,item]));
+    for(const [id,item] of edited){
+      if(!old.has(id)&&!merged.has(id))merged.set(id,item);
+      else if(merged.has(id)&&old.has(id))merged.set(id,localSettingsOn(old.get(id),item,merged.get(id)));
+    }
+    // Leave concurrent additions and deletions intact when rebasing a catalog draft.
+    const reordered=!equalValue(before[key].map(item=>item.id),draft[key].filter(item=>old.has(item.id)).map(item=>item.id));
+    const order=reordered?new Set([...edited.keys(),...merged.keys()]):merged.keys();
+    settings[key]=[...order].filter(id=>merged.has(id)).map(id=>merged.get(id));
+  }
+  return {...latest,...settings};
+}
+function noteRemoteSettings(id,previous,live,changed){
+  if(!changed||!previous||!live||failedSettings.has(id))return;
+  if(!equalValue(plannerSettings(previous),plannerSettings(live))){
+    setSettingsFailure(id,{epoch:previous.taskEpoch,message:'설정이 다른 화면에서 변경되었습니다. 내 변경을 다시 적용하거나 취소하세요.'});
+  }
+}
+function acceptPlannerResult(result,id,{baseline,metaWrite=false}={}){
+  const savedIndex=savedState.planners.findIndex(p=>p.id===id);
+  const liveIndex=state.planners.findIndex(p=>p.id===id);
+  const previous=savedState.planners[savedIndex],live=state.planners[liveIndex],latest=result.planner;
+  if(!latest){
+    state.planners=state.planners.filter(p=>p.id!==id);
+    savedState.planners=savedState.planners.filter(p=>p.id!==id);
+    plannerVersions.delete(id);
+    plannerMetaVersions.delete(id);
+    setSettingsFailure(id);
+    acknowledgeSave(result);
+    return;
+  }
+  if(!metaWrite)noteRemoteSettings(id,previous,live,plannerMetaVersions.get(id)!==result.metaVersion);
+  const merged=mergePlannerSettings(baseline??previous,live,latest);
+  if(savedIndex<0)savedState.planners.push(clone(latest));else savedState.planners[savedIndex]=clone(latest);
+  if(liveIndex<0)state.planners.push(merged);else state.planners[liveIndex]=merged;
+  plannerVersions.set(id,result.version);
+  plannerMetaVersions.set(id,result.metaVersion);
+  acknowledgeSave(result);
+}
 function acceptWorkspace(data){
   state=data.state;
   savedState=clone(state);
   plannerVersions=new Map(Object.entries(data.plannerVersions??{}));
+  plannerMetaVersions=new Map(Object.entries(data.plannerMetaVersions??data.plannerVersions??{}));
   uiVersion=data.uiVersion;
   revision=data.revision;
   latestKnownRevision=data.revision;
@@ -39,47 +105,121 @@ function acknowledgeSave(result){
   if(result.previousRevision===revision)revision=result.revision;
   status.savedAt=result.savedAt??new Date().toISOString();
 }
-function enqueueSave(operation,{keepError=false,autoSave=false}={}){
+function mergeWorkspace(data){
+  const previous=savedState,live=state,oldMeta=plannerMetaVersions,oldUiVersion=uiVersion;
+  acceptWorkspace(data);
+  if(!equalValue(previous.ui,live.ui)){
+    if(oldUiVersion!==uiVersion&&!failedSettings.has(null)){
+      setSettingsFailure(null,{message:'화면 설정이 변경되었습니다. 내 변경을 다시 적용하거나 취소하세요.'});
+    }
+    state.ui=localSettingsOn(previous.ui,live.ui,state.ui);
+  }
+  const bases=new Map(previous.planners.map(p=>[p.id,p]));
+  const drafts=new Map(live.planners.map(p=>[p.id,p]));
+  const received=new Set(state.planners.map(p=>p.id));
+  state.planners=state.planners.map(latest=>{
+    const {id}=latest,base=bases.get(id),draft=drafts.get(id);
+    noteRemoteSettings(id,base,draft,oldMeta.get(id)!==plannerMetaVersions.get(id));
+    return mergePlannerSettings(base,draft,latest);
+  });
+  state.planners.push(...live.planners.filter(p=>!bases.has(p.id)&&!received.has(p.id)));
+}
+async function refreshWorkspace(){
+  const data=await api('/api/state');
+  if(data.revision<latestKnownRevision)throw Error('저장 상태가 변경되었습니다. 다시 시도하세요.');
+  mergeWorkspace(data);
+}
+function enqueueSave(operation,{autoSave=false}={}){
   saving++;
   if(autoSave)autoSaving++;
   storageLabel();
-  const run=saveChain.then(async()=>{
-    if(saveError)throw Error(saveError);
-    return operation();
-  });
-  saveChain=run.catch(error=>{if(keepError)saveError=error.message;}).finally(()=>{saving--;if(autoSave)autoSaving--;storageLabel();});
+  const run=saveChain.then(operation);
+  saveChain=run.catch(()=>{}).finally(()=>{saving--;if(autoSave)autoSaving--;storageLabel();});
   return run;
 }
-function persist(message='저장 완료'){
-  const snapshot=clone(state),completionVersions=new Map(completionWrites);
+function persist(message='저장 완료',scope=undefined){
   return enqueueSave(async()=>{
-    if(JSON.stringify(snapshot.ui)!==JSON.stringify(savedState.ui)){
-      const result=await api('/api/planner','PUT',{ui:snapshot.ui,version:uiVersion});
-      savedState.ui=snapshot.ui;
-      uiVersion=result.version;
-      acknowledgeSave(result);
-    }
-    const committed=new Map(savedState.planners.map((p,index)=>[p.id,index]));
-    for(const planner of snapshot.planners){
-      const index=committed.get(planner.id);
-      const previous=savedState.planners[index];
-      // A Task edit can have been queued before the notifications were saved.
-      if(previous){
-        planner.notifications=previous.notifications;
-        // Keep an acknowledged completion rule when this save was queued before it was applied.
-        if(completionVersions.get(planner.id)!==completionWrites.get(planner.id)){
-          planner.completion=completionAfterCatalogChanges(previous,planner);
-        }
+    if((scope===undefined||scope===null)&&!failedSettings.has(null)&&!equalValue(state.ui,savedState.ui)){
+      const ui=clone(state.ui);
+      try{
+        const result=await api('/api/planner','PUT',{ui,version:uiVersion});
+        savedState.ui=ui;
+        uiVersion=result.version;
+        acknowledgeSave(result);
+      }catch(error){
+        setSettingsFailure(null,{message:error.message});
+        throw error;
       }
-      if(previous&&JSON.stringify(planner)===JSON.stringify(previous))continue;
-      const result=await api('/api/planner','PUT',{planner,version:plannerVersions.get(planner.id)??null});
-      if(previous)savedState.planners[index]=planner;
-      else savedState.planners.push(planner);
-      plannerVersions.set(planner.id,result.version);
-      acknowledgeSave(result);
     }
-    if(message)notify(message);
-  },{keepError:true,autoSave:true}).catch(error=>{notify(error.message,true);throw error;});
+    let redraw=false;
+    for(const id of state.planners.map(p=>p.id)){
+      if((scope!==undefined&&scope!==id)||failedSettings.has(id))continue;
+      const current=state.planners.find(p=>p.id===id);
+      const previous=savedState.planners.find(p=>p.id===id);
+      const settings=plannerSettings(current);
+      if(previous&&equalValue(settings,plannerSettings(previous)))continue;
+      const sent=clone(previous?settings:current);
+      try{
+        const input=previous?{planner:sent,keepServerTasks:true,metaVersion:plannerMetaVersions.get(id)}:
+          {planner:sent,version:null};
+        const result=await api('/api/planner','PUT',input);
+        redraw||=id===selected&&!equalValue(current.tasks,result.planner?.tasks);
+        acceptPlannerResult(result,id,{baseline:sent,metaWrite:true});
+      }catch(error){
+        setSettingsFailure(id,{message:error.message,epoch:previous?.taskEpoch});
+        throw error;
+      }
+    }
+    if(redraw&&!modal&&!drag)render();
+    if(message&&!failedSettings.size)notify(message);
+  },{autoSave:true});
+}
+function settingsFailureKey(){
+  return failedSettings.has(selected)?selected:failedSettings.keys().next().value;
+}
+async function recoverSettings(discard){
+  const id=settingsFailureKey();
+  if(id===undefined)return;
+  const name=id===null?'화면 설정':state.planners.find(p=>p.id===id)?.name??'Planner 설정';
+  if(!await confirmAction(discard?'미저장 설정 취소':'내 설정 다시 적용',
+    discard?`“${name}”의 미저장 변경을 버리고 서버에 저장된 값을 불러올까요?`:
+      `“${name}”의 최신 상태에 내 변경을 다시 적용할까요? 같은 항목을 바꿨다면 내 변경이 적용됩니다.`,
+    discard?'변경 버리기':'다시 적용'))return;
+  await enqueueSave(async()=>{
+    const failure=failedSettings.get(id);
+    if(!failure)return;
+    await refreshWorkspace();
+    const latest=savedState.planners.find(p=>p.id===id);
+    if(!discard&&latest&&failure.epoch!==latest.taskEpoch){
+      throw Error('Planner가 백업에서 교체되었습니다. 이전 변경을 취소한 뒤 다시 편집하세요.');
+    }
+    if(discard){
+      if(id===null)state.ui=clone(savedState.ui);
+      else if(!latest)state.planners=state.planners.filter(p=>p.id!==id);
+      else state.planners=state.planners.map(p=>p.id===id?clone(latest):p);
+    }
+    setSettingsFailure(id);
+    render();
+  });
+  if(!discard)await persist('저장 완료',id);
+}
+async function changeWholePlanner(id,reviewedVersion,change){
+  return enqueueSave(async()=>{
+    const previous=savedState.planners.find(p=>p.id===id);
+    try{
+      if(!previous||reviewedVersion!==plannerVersions.get(id))throw Object.assign(Error(),{status:409});
+      const planner=clone(previous),message=change(planner);
+      const result=await api('/api/planner','PUT',{planner,version:reviewedVersion});
+      acceptPlannerResult(result,id,{metaWrite:true});
+      render();
+      notify(message);
+    }catch(error){
+      if(error.status!==409)throw error;
+      await refreshWorkspace();
+      render();
+      throw Error('Planner가 변경되었습니다. 최신 목록을 확인한 뒤 작업을 다시 실행하세요.');
+    }
+  },{autoSave:true});
 }
 function taskChanges(before,after){
   const fields={};
@@ -145,14 +285,15 @@ async function mutateTasks(p,input){
       while(true){
         try{
           const result=await api('/api/tasks','POST',{planner:p.id,...input});
-          const index=state.planners.findIndex(item=>item.id===p.id);
-          const savedIndex=savedState.planners.findIndex(item=>item.id===p.id);
-          state.planners[index]=result.planner;
-          savedState.planners[savedIndex]=clone(result.planner);
-          plannerVersions.set(p.id,result.version);
-          acknowledgeSave(result);
+          acceptPlannerResult(result,p.id);
           return result;
         }catch(error){
+          if(error.data?.taskReferenceChanged){
+            if(modal?.kind==='task')captureTask();
+            await refreshWorkspace();
+            if(modal?.kind==='task'&&planner())renderTask();
+            else render();
+          }
           if(!error.data?.conflicts?.length)throw error;
           const choices=await chooseTaskConflicts(p,error.data.conflicts,error.data.taskCatalog);
           if(!choices)return null;
@@ -183,6 +324,14 @@ function storageLabel(){
   if(general)general.textContent=saveError?'저장 실패':autoSaving?'저장 중…':'저장됨';
   const detail=$('#storage-detail');
   if(detail)detail.textContent=saveError||`단일 base 내부에 저장됨 · 마지막 저장 ${new Date(status.savedAt).toLocaleString('ko-KR')}`;
+  const recovery=$('#settings-recovery');
+  if(recovery){
+    const id=settingsFailureKey(),failure=failedSettings.get(id);
+    recovery.hidden=!failure;
+    const name=id===null?'화면 설정':state.planners.find(p=>p.id===id)?.name??'Planner 설정';
+    $('[role="status"]',recovery).textContent=failure?`${name} · ${failure.message}`:'';
+    $$('button',recovery).forEach(button=>{button.disabled=!!saving;});
+  }
   if(view==='settings')updateSettingsApplyState(planner());
 }
 function updateSettingsApplyState(p){
@@ -198,6 +347,10 @@ function updateSettingsApplyState(p){
   }
 }
 function render({keepFilterPanel=false}={}){
+  const oldSidebar=$('.sidebar');
+  const sidebarScroll=oldSidebar?.scrollTop??0;
+  const focused=document.activeElement;
+  const sidebarFocus=oldSidebar?.contains(focused)?focused.closest('button[data-action]')?.dataset:null;
   hideOutput();
   rememberProjectPreview();
   const p=planner();
@@ -207,7 +360,13 @@ function render({keepFilterPanel=false}={}){
   ['--site','--sidebar','--bucket','--popup'].forEach((key,i)=>document.documentElement.style.setProperty(key,colors[i]));document.documentElement.style.setProperty('--bucket-width',`${p?.appearance.width||340}px`);
   const count=state.planners.filter(p=>!p.deletedAt).length,current=menus.find(x=>x[0]===view);
   $('#app').innerHTML=`<aside class="sidebar ${state.ui.collapsed?'collapsed':''}"><div class="sidebar-top">${ib('collapse','collapse','사이드바 확장·축소')}</div><button class="brand" data-action="home" title="Planner 홈"><img src="/icon.svg" alt=""><span><strong>${esc(p?.name||'Kanban Planner')}</strong><small>${esc(p?.description||'Kanban planner')}</small></span></button><div class="workspace-label">WORKSPACE</div><nav>${btn('home',`${icon('home')}<span>내 Planner</span><b>${count}</b>`,{cls:view==='home'?'active':'',title:'내 Planner'})}${view==='home'?'':`<div class="nav-divider"></div>${menus.filter(([id])=>id!=='projects'||status.projects).map(([id,ic,name])=>btn('nav',`${icon(ic)}<span>${name}</span>`,{id,cls:view===id?'active':'',title:name})).join('')}`}</nav><div class="sidebar-bottom"><span class="status-dot"></span><span id="save-state"></span><small>LOCAL WORKSPACE</small></div></aside>
-  <main><header><div><div class="eyebrow">${view==='home'?'YOUR PERSONAL WORKSPACE':esc(p.name)}</div><h1>${view==='home'?'Planner':current[2]}</h1><p>${view==='home'?(trash?'30일 보관':'워크스페이스'):current[3]}</p></div><div class="toolbar">${view==='home'?(trash?'':btn('planner-new',icon('plus')+'새 Planner',{cls:'primary'})):view==='projects'?btn('project-new',icon('plus')+'새 목표',{cls:'primary'}):view==='settings'?'':view==='task-trash'?btn('task-trash-empty','휴지통 비우기',{cls:'danger',disabled:!p.taskTrash?.length}):`${btn('sort',icon('sort')+'정렬',{cls:p.sort!=='manual'?'selected':''})}${btn('filter',icon('filter')+'필터'+(filtersActive(p)?'<i class="active-dot"></i>':''),{cls:filtersActive(p)?'selected':''})}${view==='board'?btn('bucket-new',icon('plus')+'버킷'):''}${btn('task-new',icon('plus')+'Task',{cls:'primary'})}`}</div></header><section id="content" class="content ${view}">${p&&!['projects','home','settings','task-trash'].includes(view)?activeFilterChips(p):''}${view==='home'?home()+(count?'':backupPanel()):view==='projects'?projectsView(p):view==='board'?board(p):view==='calendar'?calendar(p):view==='timeline'?timeline(p):view==='chart'?charts(p):view==='list'?table(p):view==='task-trash'?taskTrashView(p):settings(p)}</section><footer><span>Kanban Planner</span><span>생각을 정리하고, 다음으로 나아가세요.</span></footer></main>`;
+  <main><header><div><div class="eyebrow">${view==='home'?'YOUR PERSONAL WORKSPACE':esc(p.name)}</div><h1>${view==='home'?'Planner':current[2]}</h1><p>${view==='home'?(trash?'30일 보관':'워크스페이스'):current[3]}</p></div><div class="toolbar">${view==='home'?(trash?'':btn('planner-new',icon('plus')+'새 Planner',{cls:'primary'})):view==='projects'?btn('project-new',icon('plus')+'새 목표',{cls:'primary'}):view==='settings'?'':view==='task-trash'?btn('task-trash-empty','휴지통 비우기',{cls:'danger',disabled:!p.taskTrash?.length}):`${btn('sort',icon('sort')+'정렬',{cls:p.sort!=='manual'?'selected':''})}${btn('filter',icon('filter')+'필터'+(filtersActive(p)?'<i class="active-dot"></i>':''),{cls:filtersActive(p)?'selected':''})}${view==='board'?btn('bucket-new',icon('plus')+'버킷'):''}${btn('task-new',icon('plus')+'Task',{cls:'primary'})}`}</div></header><div class="settings-recovery" id="settings-recovery" hidden><span role="status"></span>${btn('save-retry','내 설정 다시 적용')}${btn('save-discard','미저장 설정 취소')}</div><section id="content" class="content ${view}">${p&&!['projects','home','settings','task-trash'].includes(view)?activeFilterChips(p):''}${view==='home'?home()+(count?'':backupPanel()):view==='projects'?projectsView(p):view==='board'?board(p):view==='calendar'?calendar(p):view==='timeline'?timeline(p):view==='chart'?charts(p):view==='list'?table(p):view==='task-trash'?taskTrashView(p):settings(p)}</section><footer><span>Kanban Planner</span><span>생각을 정리하고, 다음으로 나아가세요.</span></footer></main>`;
+  const sidebar=$('.sidebar');
+  sidebar.scrollTop=sidebarScroll;
+  if(sidebarFocus){
+    $$('button[data-action]',sidebar).find(button=>button.dataset.action===sidebarFocus.action&&
+      button.dataset.id===sidebarFocus.id)?.focus({preventScroll:true});
+  }
   syncProjectPreview(p);
   storageLabel();
   if(keepFilterPanel&&pop?.kind==='filter'){
@@ -541,7 +700,7 @@ function dateControl(attr,value,label='날짜',{readOnly=false}={}){
     `<label class="calendar-picker" title="${label} 달력 선택">${icon('calendar')}<input type="date" data-date-picker aria-label="${label} 달력" value="${/^\d{4}-\d{2}-\d{2}$/.test(value)?value:''}"></label>`;
   return `<div class="date-control">${text}${picker}</div>`;
 }
-function settings(p){return `<div class="settings-general"><div class="section-heading"><span class="eyebrow">MAKE IT YOURS</span><div class="settings-heading-row"><h2>일반 설정</h2><span class="settings-save-status" id="general-save-state" role="status"></span></div></div><div class="general-grid"><section class="panel"><h3>Planner</h3><form data-form="planner-settings">${field('이름',input('name="name" maxlength="160"',p.name))}${field('설명',input('name="description" maxlength="300"',p.description))}</form></section><section class="panel appearance"><h3>화면</h3><div class="width-setting">${field('버킷 가로 넓이',`<input type="range" data-width min="260" max="480" step="10" value="${p.appearance.width}">`)}${input('data-width-number min="260" max="480" step="10" aria-label="버킷 넓이 숫자"',p.appearance.width,'number')}<span>px</span>${btn('width-reset','초기화')}</div><div class="color-inputs">${['사이트 배경','사이드바','버킷 배경','Task 팝업'].map((name,i)=>field(name,input(`data-color="${i}" aria-label="${name}"`,p.appearance.colors[i].slice(0,7),'color'))).join('')}</div><p class="label-title">추천 색상 조합</p><div class="palette-list">${palettes.map((x,i)=>paletteButton(x,'palette',String(i))).join('')}</div><div class="subheading"><b>사용자 지정 조합</b>${btn('palette-add','현재 조합 추가')}</div><div class="palette-list">${p.appearance.custom.map((x,i)=>`<div class="custom-palette">${paletteButton(x,'palette-custom',String(i))}${ib('palette-delete','close','사용자 조합 삭제',String(i))}</div>`).join('')||'<span class="muted">저장된 조합 없음</span>'}</div>${btn('palette-reset','색상 초기화')}</section>${completionPanel(p)}<section class="panel"><h3>버킷</h3><div class="management-list" data-bucket-manage>${p.buckets.map((b,i)=>`<div class="management-row" data-bucket-row="${b.id}"><span class="drag-handle" data-bucket-handle="${b.id}" tabindex="0" title="버킷 순서 이동">${icon('grip')}</span>${input(`data-manage-bucket="${b.id}" aria-label="버킷 이름 ${esc(b.name)}" maxlength="160"`,b.name)}${btn('bucket-up','↑',{id:b.id,title:'버킷 위로',disabled:i===0})}${btn('bucket-down','↓',{id:b.id,title:'버킷 아래로',disabled:i===p.buckets.length-1})}${ib('bucket-delete','trash','버킷 삭제',b.id,p.buckets.length===1)}</div>`).join('')}</div><form data-form="bucket-add" class="inline-form">${input('name="name" placeholder="새 버킷 이름" aria-label="새 버킷 이름" maxlength="160"')}<button>추가</button></form></section><section class="panel"><h3>레이블</h3>${p.labels.map(l=>`<div class="management-row">${input(`data-label-color="${l.id}" aria-label="${esc(labelName(p,l.id))} 색상"`,l.color,'color')}${input(`data-label-name="${l.id}" aria-label="${esc(labelName(p,l.id))} 이름" placeholder="${esc(labelName(p,l.id))}" maxlength="160"`,l.name)}${ib('label-delete','trash','레이블 삭제',l.id)}</div>`).join('')}<form data-form="label-add" class="inline-form">${input('name="name" placeholder="새 레이블명" aria-label="새 레이블명" maxlength="160"')}${input('name="color" aria-label="새 레이블 색상"','#2f8f83','color')}<button>추가</button></form></section><section class="panel storage"><h3>저장소</h3><div class="storage-icon">${icon('check')}</div><b>하나의 base, 하나의 워크스페이스</b><p id="storage-detail"></p><p class="muted">코드 · 설정 · Task · 보고서를 이 앱 폴더 안에서 관리합니다. PC와 서비스가 실행 중일 때 예약을 확인합니다.</p>${btn('save-retry','저장 다시 시도')}</section></div></div>${notifications(p)}${backupPanel()}`;}
+function settings(p){return `<div class="settings-general"><div class="section-heading"><span class="eyebrow">MAKE IT YOURS</span><div class="settings-heading-row"><h2>일반 설정</h2><span class="settings-save-status" id="general-save-state" role="status"></span></div></div><div class="general-grid"><section class="panel"><h3>Planner</h3><form data-form="planner-settings">${field('이름',input('name="name" maxlength="160"',p.name))}${field('설명',input('name="description" maxlength="300"',p.description))}</form></section><section class="panel appearance"><h3>화면</h3><div class="width-setting">${field('버킷 가로 넓이',`<input type="range" data-width min="260" max="480" step="10" value="${p.appearance.width}">`)}${input('data-width-number min="260" max="480" step="10" aria-label="버킷 넓이 숫자"',p.appearance.width,'number')}<span>px</span>${btn('width-reset','초기화')}</div><div class="color-inputs">${['사이트 배경','사이드바','버킷 배경','Task 팝업'].map((name,i)=>field(name,input(`data-color="${i}" aria-label="${name}"`,p.appearance.colors[i].slice(0,7),'color'))).join('')}</div><p class="label-title">추천 색상 조합</p><div class="palette-list">${palettes.map((x,i)=>paletteButton(x,'palette',String(i))).join('')}</div><div class="subheading"><b>사용자 지정 조합</b>${btn('palette-add','현재 조합 추가')}</div><div class="palette-list">${p.appearance.custom.map((x,i)=>`<div class="custom-palette">${paletteButton(x,'palette-custom',String(i))}${ib('palette-delete','close','사용자 조합 삭제',String(i))}</div>`).join('')||'<span class="muted">저장된 조합 없음</span>'}</div>${btn('palette-reset','색상 초기화')}</section>${completionPanel(p)}<section class="panel"><h3>버킷</h3><div class="management-list" data-bucket-manage>${p.buckets.map((b,i)=>`<div class="management-row" data-bucket-row="${b.id}"><span class="drag-handle" data-bucket-handle="${b.id}" tabindex="0" title="버킷 순서 이동">${icon('grip')}</span>${input(`data-manage-bucket="${b.id}" aria-label="버킷 이름 ${esc(b.name)}" maxlength="160"`,b.name)}${btn('bucket-up','↑',{id:b.id,title:'버킷 위로',disabled:i===0})}${btn('bucket-down','↓',{id:b.id,title:'버킷 아래로',disabled:i===p.buckets.length-1})}${ib('bucket-delete','trash','버킷 삭제',b.id,p.buckets.length===1)}</div>`).join('')}</div><form data-form="bucket-add" class="inline-form">${input('name="name" placeholder="새 버킷 이름" aria-label="새 버킷 이름" maxlength="160"')}<button>추가</button></form></section><section class="panel"><h3>레이블</h3>${p.labels.map(l=>`<div class="management-row">${input(`data-label-color="${l.id}" aria-label="${esc(labelName(p,l.id))} 색상"`,l.color,'color')}${input(`data-label-name="${l.id}" aria-label="${esc(labelName(p,l.id))} 이름" placeholder="${esc(labelName(p,l.id))}" maxlength="160"`,l.name)}${ib('label-delete','trash','레이블 삭제',l.id)}</div>`).join('')}<form data-form="label-add" class="inline-form">${input('name="name" placeholder="새 레이블명" aria-label="새 레이블명" maxlength="160"')}${input('name="color" aria-label="새 레이블 색상"','#2f8f83','color')}<button>추가</button></form></section><section class="panel storage"><h3>저장소</h3><div class="storage-icon">${icon('check')}</div><b>하나의 base, 하나의 워크스페이스</b><p id="storage-detail"></p><p class="muted">코드 · 설정 · Task · 보고서를 이 앱 폴더 안에서 관리합니다. PC와 서비스가 실행 중일 때 예약을 확인합니다.</p></section></div></div>${notifications(p)}${backupPanel()}`;}
 const completionActions=[['none','없음'],['move','특정 버킷으로 이동'],['label','레이블 변경'],['delete','Task 휴지통으로 이동']];
 function completionEdit(p){
   let edit=completionDrafts.get(p.id);
@@ -570,13 +729,6 @@ function completionPanel(p){
       </div>
     </form></section>`;
 }
-function completionAfterCatalogChanges(previous,current){
-  const value={...previous.completion};
-  if(previous.buckets.some(b=>b.id===value.bucket)&&!current.buckets.some(b=>b.id===value.bucket))value.bucket=current.buckets[0].id;
-  if(previous.labels.some(l=>l.id===value.label)&&!current.labels.some(l=>l.id===value.label))value.label=current.labels[0]?.id||'';
-  if(!current.labels.length&&value.action==='label')value.action='none';
-  return value;
-}
 async function applyCompletion(p){
   const edit=completionEdit(p);
   if(edit.applying||sameSettings(edit.value,edit.baseline))return;
@@ -585,21 +737,24 @@ async function applyCompletion(p){
   edit.applying=true;
   try{
     await enqueueSave(async()=>{
-      const index=savedState.planners.findIndex(item=>item.id===p.id);
-      const previous=savedState.planners[index];
+      const previous=savedState.planners.find(item=>item.id===p.id);
       if(!previous||!sameSettings(edit.baseline,previous.completion))throw Error('최신 완료 액션을 불러온 뒤 다시 적용하세요.');
       const current=state.planners.find(item=>item.id===p.id);
       if(!current||current.deletedAt)throw Error('Planner를 찾을 수 없습니다.');
       if(value.action==='move'&&![current,previous].every(item=>item.buckets.some(b=>b.id===value.bucket)))throw Error('대상 버킷을 선택하세요.');
       if(value.action==='label'&&![current,previous].every(item=>item.labels.some(l=>l.id===value.label)))throw Error('대상 레이블을 선택하세요.');
-      const next={...previous,completion:value};
-      const result=await api('/api/planner','PUT',{planner:next,version:plannerVersions.get(p.id)});
-      savedState.planners[index]=next;
-      plannerVersions.set(p.id,result.version);
-      completionWrites.set(p.id,result.version);
-      acknowledgeSave(result);
-      current.completion=completionAfterCatalogChanges(next,current);
-      edit.baseline=clone(value);
+      const next={...plannerSettings(previous),completion:value};
+      try{
+        const result=await api('/api/planner','PUT',{planner:next,keepServerTasks:true,metaVersion:plannerMetaVersions.get(p.id)});
+        acceptPlannerResult(result,p.id,{metaWrite:true});
+        edit.baseline=clone(value);
+      }catch(error){
+        if(error.status===409){
+          await refreshWorkspace();
+          if(view==='settings'&&planner()?.id===p.id)render();
+        }
+        throw error;
+      }
     });
     notify('완료 액션 적용 완료');
   }catch(error){
@@ -873,8 +1028,8 @@ function renderTask(trashedEntry){
   const disabled=readOnly?' disabled':'',readonly=readOnly?' readonly':'';
   const tag=readOnly?'div':'form',formAttrs=readOnly?'':' id="task-form" data-form="task"';
   const buckets=p.buckets.map(b=>[b.id,b.name]);
-  if(readOnly&&!p.buckets.some(b=>b.id===draft.bucket))buckets.push([draft.bucket,bucketName(p,draft.bucket)]);
-  const labels=draft.labels.map(id=>`<span class="chosen-label">${chips(p,[id])||(readOnly?`<span class="chip">${esc(labelName(p,id))}</span>`:'')}${readOnly?'':ib('task-label-remove','close','Task에서 레이블 해제',id)}</span>`).join('');
+  if(!p.buckets.some(b=>b.id===draft.bucket))buckets.push([draft.bucket,bucketName(p,draft.bucket)]);
+  const labels=draft.labels.map(id=>`<span class="chosen-label">${chips(p,[id])||`<span class="chip">${esc(labelName(p,id))}</span>`}${readOnly?'':ib('task-label-remove','close','Task에서 레이블 해제',id)}</span>`).join('');
   const checklist=draft.checklist.map(c=>`<div class="checklist-row ${c.done?'completed':''}"${readOnly?'':` data-check-row="${esc(c.id)}"`}>
     ${readOnly?'':`<span class="drag-handle" data-check-handle="${esc(c.id)}" title="체크리스트 순서 변경">${icon('grip')}</span>`}
     <input type="checkbox" ${readOnly?'disabled':`data-task-check="${esc(c.id)}"`} aria-label="체크리스트 완료 ${esc(c.text)}" ${c.done?'checked':''}>
@@ -1042,10 +1197,11 @@ async function handleAction(action,id,el,e){const p=planner();
       if(!tasks.length||projectPreview?.id!==id)break;
       const changes=tasks.map(t=>taskChanges(t,{...t,projectId:id}));
       $('#project-task-dropdown').hidePopover();
-      if(!await mutateTasks(p,{action:'save',changes}))break;
+      const result=await mutateTasks(p,{action:'save',changes});
+      if(!result)break;
       render();
       focusProjectTaskAdd();
-      notify(`Task ${tasks.length}개 연결 완료`);
+      notify(result.changed?`Task ${result.changed}개 연결 완료`:'연결이 변경된 Task가 없습니다.');
       break;
     }
     case 'project-task-unlink':{
@@ -1071,16 +1227,15 @@ async function handleAction(action,id,el,e){const p=planner();
       break;
     }
     case 'project-close':{
-      const project=toggleProjectCompletion(p,id);
-      render();
+      await changeWholePlanner(p.id,plannerVersions.get(p.id),next=>
+        toggleProjectCompletion(next,id).closed?'목표 완료':'목표 재개');
       focusProjectStatus();
-      await persist(project.closed?'목표 완료':'목표 재개');
       break;
     }
     case 'project-delete':{
-      const project=p.projects.find(x=>x.id===id);
+      const project=p.projects.find(x=>x.id===id),version=plannerVersions.get(p.id);
       if(await confirmAction('목표 삭제',`“${project.name}”을 삭제할까요? 소속 Task는 목표 없음으로 이동합니다.`)){
-        removeProject(p,id);render();await persist('목표 삭제 완료');
+        await changeWholePlanner(p.id,version,next=>{removeProject(next,id);return '목표 삭제 완료';});
       }
       break;
     }
@@ -1092,12 +1247,12 @@ async function handleAction(action,id,el,e){const p=planner();
     case 'nav':view=id;closePop();render();break;
     case 'planner-open':selected=id;view='board';trash=false;render();break;
     case 'planner-new':openPlannerModal();break;case 'planner-edit':openPlannerModal(id);break;
-    case 'planner-delete':{const plan=state.planners.find(p=>p.id===id);if(await confirmAction('Planner 삭제',`“${plan.name}”을 휴지통으로 이동할까요? 30일 동안 복원할 수 있습니다.`)){plan.deletedAt=new Date().toISOString();if(selected===id){selected=null;view='home';}render();await persist('휴지통으로 이동했습니다.');}break;}
-    case 'planner-restore':{const plan=state.planners.find(p=>p.id===id);if(Date.now()-Date.parse(plan.deletedAt)>=30*86400000)throw Error('보관 기간이 지났습니다.');plan.deletedAt=null;render();await persist('Planner 복원 완료');break;}
+    case 'planner-delete':{const plan=state.planners.find(p=>p.id===id),version=plannerVersions.get(id);if(await confirmAction('Planner 삭제',`“${plan.name}”을 휴지통으로 이동할까요? 30일 동안 복원할 수 있습니다.`)){await changeWholePlanner(id,version,next=>{next.deletedAt=new Date().toISOString();return '휴지통으로 이동했습니다.';});}break;}
+    case 'planner-restore':{const plan=state.planners.find(p=>p.id===id);if(Date.now()-Date.parse(plan.deletedAt)>=30*86400000)throw Error('보관 기간이 지났습니다.');await changeWholePlanner(id,plannerVersions.get(id),next=>{next.deletedAt=null;return 'Planner 복원 완료';});break;}
     case 'modal-cancel':closeModal({discard:true});break;
     case 'project-modal-close':closeModal();break;
     case 'bucket-new':openBucketModal();break;
-    case 'bucket-delete':{const b=p.buckets.find(b=>b.id===id),dest=p.buckets.find(b=>b.id!==id),n=p.tasks.filter(t=>t.bucket===id).length;if(!dest)break;if(await confirmAction('버킷 삭제',`“${b.name}”을 삭제할까요?${n?` Task ${n}개는 “${dest.name}”으로 이동합니다.`:''}`)){removeBucket(p,id);render();await persist('버킷 삭제 완료');}break;}
+    case 'bucket-delete':{const version=plannerVersions.get(p.id),b=p.buckets.find(b=>b.id===id),dest=p.buckets.find(b=>b.id!==id),n=p.tasks.filter(t=>t.bucket===id).length;if(!dest)break;if(await confirmAction('버킷 삭제',`“${b.name}”을 삭제할까요?${n?` Task ${n}개는 “${dest.name}”으로 이동합니다.`:''}`)){await changeWholePlanner(p.id,version,next=>{removeBucket(next,id);return '버킷 삭제 완료';});}break;}
     case 'bucket-up':case 'bucket-down':{const i=p.buckets.findIndex(b=>b.id===id),to=i+(action==='bucket-up'?-1:1);if(to<0||to>=p.buckets.length)break;const [b]=p.buckets.splice(i,1);p.buckets.splice(to,0,b);render();await persist('');break;}
     case 'sort':case 'filter':case 'bucket-sort':case 'task-options':openPop(action,el,id);break;
     case 'sort-choose':{if(pop.kind==='bucket-sort')p.buckets.find(b=>b.id===pop.id).sort=id==='inherit'?null:id;else{p.sort=id;p.buckets.forEach(b=>b.sort=null);}closePop();render();await persist('정렬 저장 완료');break;}
@@ -1203,7 +1358,10 @@ async function handleAction(action,id,el,e){const p=planner();
     case 'task-label-add':{const name=$('#new-label-name').value.trim(),color=$('#new-label-color').value,l={id:uid(),name,color};captureTask();p.labels.push(l);task.labels.push(l.id);const anchor=pop.anchor;renderTask();pop={kind:'labels',id:'',anchor};renderPopover();await persist('레이블 추가 완료');break;}
     case 'label-rename':{const l=p.labels.find(l=>l.id===id),row=el.closest('.label-option');row.innerHTML=`<form data-form="label-rename" data-id="${id}" class="inline-form">${input('name="name" aria-label="레이블명 편집" maxlength="160"',l.name)}<button>저장</button>${btn('label-rename-cancel','취소')}</form>`;$('input',row).focus();break;}
     case 'label-rename-cancel':renderPopover();break;
-    case 'label-delete':removeLabel(p,id);render();await persist('레이블 삭제 완료');break;
+    case 'label-delete':
+      closePop();
+      await changeWholePlanner(p.id,plannerVersions.get(p.id),next=>{removeLabel(next,id);return '레이블 삭제 완료';});
+      break;
     case 'month-prev':case 'month-next':{const d=new Date(month+'-01T12:00:00');d.setMonth(d.getMonth()+(action==='month-prev'?-1:1));month=day(d).slice(0,7);render();break;}
     case 'month-today':month=day().slice(0,7);render();break;
     case 'timeline-mode':p.timelineMode=+id;render();await persist('');break;
@@ -1215,13 +1373,14 @@ async function handleAction(action,id,el,e){const p=planner();
     case 'palette-add':p.appearance.custom.push({name:`사용자 조합 ${p.appearance.custom.length+1}`,colors:clone(p.appearance.colors)});p.appearance.custom=p.appearance.custom.slice(0,12);render();await persist('조합 저장 완료 (최대 12개)');break;
     case 'palette-delete':p.appearance.custom.splice(+id,1);render();await persist('');break;
     case 'palette-reset':p.appearance.colors=clone(palettes[0].colors);render();await persist('색상 초기화');break;
-    case 'save-retry':saveError='';await persist();break;
+    case 'save-retry':case 'save-discard':await recoverSettings(action==='save-discard');break;
     case 'completion-apply':await applyCompletion(p);break;
     case 'completion-reload':{
       if(await confirmAction('최신 완료 액션 불러오기','적용 전 완료 액션 변경사항을 최신 적용값으로 교체할까요?','불러오기')){
+        await enqueueSave(refreshWorkspace);
         completionDrafts.delete(p.id);
         if(view==='settings'&&planner()?.id===p.id){
-          $('#completion-panel').outerHTML=completionPanel(p);
+          $('#completion-panel').outerHTML=completionPanel(planner());
           storageLabel();
           $('[data-completion-action]').focus();
         }
@@ -1238,15 +1397,7 @@ async function handleAction(action,id,el,e){const p=planner();
     }
     case 'notification-reload':{
       if(await confirmAction('최신 알림 설정 불러오기','이 화면의 저장하지 않은 알림 설정을 최신 설정으로 교체할까요?','불러오기')){
-        const requestedRevision=revision;
-        const fresh=await api('/api/state');
-        if(fresh.revision<latestKnownRevision)throw Error('설정이 다시 변경되었습니다. 최신 설정을 다시 불러오세요.');
-        const latest=fresh.state.planners.find(item=>item.id===p.id&&!item.deletedAt);
-        const current=state.planners.find(item=>item.id===p.id);
-        if(!latest||!current)throw Error('Planner를 찾을 수 없습니다.');
-        if(!saving&&!saveError&&!modal&&revision===requestedRevision){
-          acceptWorkspace(fresh);
-        }else current.notifications=latest.notifications;
+        await enqueueSave(refreshWorkspace);
         notificationDrafts.delete(p.id);
         if(view==='settings'&&planner()?.id===p.id){
           redrawNotifications();
@@ -1771,7 +1922,17 @@ document.addEventListener('keydown',e=>{
     if(e.target.matches('[data-form="planner-settings"] input,[data-bucket-name],[data-manage-bucket],[data-label-name]')){e.preventDefault();e.target.blur();}
     if(e.target.matches('[data-task]')){e.preventDefault();openTask(e.target.dataset.task);}
   }
-  if(e.key==='Tab'&&(modal||$('#confirm'))){const root=$('#confirm')||$('.dialog'),focusable=$$('button:not(:disabled),input:not(:disabled),select,textarea,a[href],summary',root).filter(el=>el.getClientRects().length&&(!el.closest('details:not([open])')||el.matches('summary')));const first=focusable[0],last=focusable.at(-1);if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}}
+  if(e.key==='Tab'&&(modal||$('#confirm'))){
+    const root=$('#confirm')||$('.dialog');
+    const candidates=$$('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],summary',root)
+      .filter(el=>el.tabIndex>=0&&el.getClientRects().length&&(!el.closest('details:not([open])')||el.matches('summary')));
+    const radios=candidates.filter(el=>el.type==='radio'&&el.name);
+    const focusable=candidates.filter(el=>!radios.includes(el)||el.checked||
+      !radios.some(radio=>radio.name===el.name&&radio.form===el.form&&(radio.checked||radio===document.activeElement)));
+    const first=focusable[0],last=focusable.at(-1);
+    if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}
+    else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}
+  }
 });
 
 // One pointer implementation supports mouse, pen and touch. Edits commit only on pointerup.
@@ -1790,7 +1951,9 @@ async function saveTaskMove(p,d){
   moveTask(next,d.id,d.target,d.before);
   const changes=next.tasks.flatMap((task,index)=>{
     const before=p.tasks[index];
-    return before.bucket===task.bucket&&before.order===task.order?[]:[taskChanges(before,task)];
+    if(before.bucket!==task.bucket)return [taskChanges(before,{...task,order:before.order})];
+    if(before.order===task.order)return [];
+    return [{...taskChanges(before,task),orderBucket:before.bucket}];
   });
   const oldBucket=p.buckets.find(b=>b.id===d.target),newBucket=next.buckets.find(b=>b.id===d.target);
   const bucketSort=oldBucket.sort!==newBucket.sort?{id:oldBucket.id,before:oldBucket.sort}:undefined;
@@ -1809,7 +1972,7 @@ window.addEventListener('resize',()=>{
 wideProjectView.addEventListener('change',()=>{if(projectPreview)render();});
 try{acceptWorkspace(await api('/api/state'));render();}catch(e){$('#app').innerHTML=`<div class="startup-error"><h1>Planner를 불러올 수 없습니다.</h1><p>${esc(e.message)}</p><p>서버가 실행 중인지 확인한 후 새로고침하세요.</p></div>`;}
 
-const canRefresh=()=>state&&!saving&&!taskWrite&&!drag&&!modal&&!saveError&&!busyActions&&!$('#confirm')&&
+const canRefresh=()=>state&&!saving&&!taskWrite&&!drag&&!modal&&!busyActions&&!$('#confirm')&&
   !document.activeElement?.matches('[data-form="planner-settings"] input,[data-manage-bucket],[data-label-name]');
 let refreshing=false;
 setInterval(async()=>{
@@ -1822,7 +1985,7 @@ setInterval(async()=>{
     const capabilityChanged=status.projects!==data.status.projects||status.projectLabels!==data.status.projectLabels;
     status=data.status;
     if(capabilityChanged||data.revision!==revision){
-      acceptWorkspace(data);
+      mergeWorkspace(data);
       if(!planner()){selected=null;view='home';}
       render();
     }else if(view==='settings')redrawScheduleStatus();

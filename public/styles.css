@@ -213,3 +213,8 @@ button[aria-expanded="true"]{background:#e2ece4;border-color:#91a68d}.task-card{
 }
 .notification-channel-state{display:grid;gap:4px;align-content:start}
 .notification-channel-state button{justify-self:start;text-align:left}
+
+.task-trash-row .retention{margin-left:0}
+@media(min-width:821px){.sidebar{overflow-y:auto;overscroll-behavior:contain}}
+.settings-recovery:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 18px;background:#faf2e5;color:#704735;font-size:calc(12px + var(--font-size-offset))}
+.settings-recovery button{font-size:inherit}

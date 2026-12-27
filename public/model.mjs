@@ -93,6 +93,10 @@ export function defaultNotifications(){
 }
 export function newTask(p,bucket,projectId=p.filters.project) { return {id:uid(),title:'',projectId:p.projects?.some(x=>x.id===projectId)?projectId:null,bucket:bucket||p.filters.bucket!=='all'&&p.filters.bucket||p.buckets[0].id,labels:[],priority:'중',start:'',due:'',completed:'',checklist:[],notes:'',showChecklist:false,showNotes:false,order:Math.max(-1,...p.tasks.filter(t=>t.bucket===bucket).map(t=>t.order))+1,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}; }
 export const defaultFilters=()=>({bucket:'all',priority:'all',project:'all',dueFrom:'',dueTo:'',from:'',to:'',labels:[]});
+export function plannerSettings(planner){
+  const {tasks,taskTrash,taskEpoch,retiredTaskIds,notifications,...settings}=planner;
+  return settings;
+}
 export function newPlanner(name='Kanban Planner',description='Kanban planner',examples=false) {
   const p={id:uid(),name,description,createdAt:new Date().toISOString(),deletedAt:null,buckets:['할 일','진행 중','검토','완료'].map(name=>({id:uid(),name,sort:null})),labels:['#6c80c4','#2f8f83','#c75c42','#d29c2f','#a05a9f','#538f9c','#b34d67','#5f7548'].map(color=>({id:uid(),name:'',color})),tasks:[],sort:'manual',filters:defaultFilters(),appearance:{width:340,colors:clone(palettes[0].colors),custom:[]},completion:{action:'none',bucket:'',label:''},calendarCompleted:true,timelineMode:7,notifications:defaultNotifications()};
   p.completion.bucket=p.buckets[0].id; p.completion.label=p.labels[0].id;

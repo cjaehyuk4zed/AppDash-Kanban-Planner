@@ -7,7 +7,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {test} from 'node:test';
 import {
-  day, defaultFilters, newProject, newTask, removeBucket, removeLabel, removeProject,
+  day, defaultFilters, newProject, newTask, plannerSettings, removeBucket, removeLabel, removeProject,
   taskReference, TASK_TRASH_RETENTION
 } from '../public/model.mjs';
 import {purgeTrash} from '../task-operations.mjs';
@@ -111,6 +111,91 @@ test('Task edits merge against current fields and recheck conflict choices atomi
   assert.equal((await editSession(two,[stale,notes])).status,200);
   assert.equal(find(await current(),a).title,'New server value');
   assert.equal(find(await current(),b).notes,'An unrelated pending change');
+});
+
+test('Planner settings save separately from Tasks and stale tokens fail after replacement',async t=>{
+  const {workspace,current,edit,req,stop,start}=await fixture(t);
+  const first=await workspace(),second=await workspace(),p=first.state.planners[0];
+  const [a,b]=p.tasks;
+  const settings=(snapshot,patch)=>req('/api/planner','PUT',{
+    planner:{...plannerSettings(snapshot.state.planners[0]),...patch},keepServerTasks:true,
+    metaVersion:snapshot.plannerMetaVersions[p.id]
+  });
+  const taskEdit=(task,title)=>edit(p,{action:'save',changes:[changed(task,'title',title)]});
+
+  assert.equal((await taskEdit(a,'First session edit')).status,200);
+  const savedSettings=await settings(second,{boardCompleted:false});
+  assert.equal(savedSettings.status,200);
+  assert.equal(find(savedSettings.data.planner,a).title,'First session edit');
+  assert.equal((await settings(first,{boardCompleted:true})).status,409);
+  assert.equal((await taskEdit(b,'Other session edit')).status,200);
+  assert.equal((await settings(await workspace(),{boardCompleted:true})).status,200);
+  const saved=await workspace();
+  assert.equal(find(saved.state.planners[0],b).title,'Other session edit');
+
+  const backup=(await req('/api/backup','POST',{action:'download',includeConnections:true})).data;
+  const replacement=await req('/api/backup','POST',{action:'apply',kind:'file',mode:'replace',backup,revision:saved.revision});
+  assert.equal(replacement.status,200,JSON.stringify(replacement.data));
+  assert.equal((await settings(saved,{boardCompleted:false})).status,409);
+  const after=await workspace();
+  await stop();
+  await start();
+  assert.equal((await workspace()).plannerMetaVersions[p.id],after.plannerMetaVersions[p.id]);
+  assert.equal(find(await current(),a).title,'First session edit');
+  assert.equal(find(await current(),b).title,'Other session edit');
+});
+
+test('Task reference and input errors preserve stored edits while allowing valid empty values',async t=>{
+  const {current,edit,commit}=await fixture(t);
+  const p=await current(),project={...newProject(),name:'Temporary goal'};
+  p.projects.push(project);
+  assert.equal((await commit(p)).status,200);
+  const stale=await current(),latest=await current(),[task]=stale.tasks;
+  const missingBucket=stale.buckets.at(-1).id,missingLabel=stale.labels.at(-1).id;
+  removeBucket(latest,missingBucket);
+  removeProject(latest,project.id);
+  removeLabel(latest,missingLabel);
+  assert.equal((await commit(latest)).status,200);
+  for(const [field,value] of [['projectId',project.id],['bucket',missingBucket],['labels',[missingLabel]]]){
+    const response=await edit(stale,{action:'save',changes:[changed(task,field,value)]});
+    assert.equal(response.status,409);
+    assert.equal(response.data.taskReferenceChanged,true);
+  }
+  for(const [field,value] of [['title',null],['checklist',null],['start','2026-02-30']]){
+    const response=await edit(stale,{action:'save',changes:[changed(task,field,value)]});
+    assert.equal(response.status,400);
+    assert.equal(response.data.error,'Task 요청 형식이 올바르지 않습니다.');
+  }
+  const taskDraft=add(latest,'Valid task without server defaults');
+  delete taskDraft.order;
+  delete taskDraft.updatedAt;
+  const result=await edit(stale,{action:'save',changes:[],created:{task:taskDraft,epoch:null,copy:false}});
+  assert.equal(result.status,200);
+  assert.equal(find(result.data.planner,taskDraft).order>=0,true);
+  const invalidDraft=add(latest,'Incomplete task');
+  delete invalidDraft.checklist;
+  const invalid=await edit(stale,{action:'save',changes:[],created:{task:invalidDraft,epoch:null,copy:false}});
+  assert.equal(invalid.status,400);
+  assert.equal(invalid.data.error,'Task 요청 형식이 올바르지 않습니다.');
+});
+
+test('Cross-bucket moves append safely and stale same-bucket order edits are refused',async t=>{
+  const {current,edit}=await fixture(t);
+  const p=await current(),[task]=p.tasks,destination=p.buckets[1].id;
+  const reorder=(order,orderBucket)=>({...changed(task,'order',order),orderBucket});
+  const save=changes=>edit(p,{action:'save',changes});
+  assert.equal((await save([reorder(8,task.bucket)])).status,200);
+  const move={...taskReference(task),fields:{
+    order:{before:task.order,value:99},bucket:{before:task.bucket,value:destination}
+  }};
+  const moved=await save([move]);
+  assert.equal(moved.status,200);
+  const stored=find(moved.data.planner,task);
+  assert.equal(stored.bucket,destination);
+  assert.equal(stored.order,1);
+  assert.equal((await save([move])).status,200);
+  assert.equal((await save([reorder(3,task.bucket)])).status,409);
+  assert.equal(find(await current(),task).order,1);
 });
 
 test('Trash persists, restores with independent fallbacks, expires on the server, and blocks stale writes',async t=>{
