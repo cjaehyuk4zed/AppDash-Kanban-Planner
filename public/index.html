@@ -1,5 +1,12 @@
 <!doctype html>
 <html lang="ko">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Kanban Planner</title><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="manifest" href="/manifest.webmanifest"><link rel="stylesheet" href="/styles.css"></head>
-<body><div id="app"><p class="loading">Planner를 불러오는 중…</p></div><div id="overlay"></div><div id="popover"></div><div id="toast" role="status" aria-live="polite"></div><script type="module" src="/app.mjs"></script></body>
+<body><div id="app"><p class="loading">Planner를 불러오는 중…</p></div><div id="overlay"></div><div id="popover"></div><div id="toast" role="status" aria-live="polite"></div>
+<div class="connection-notice" id="connection-notice" hidden>
+  <strong>서버 연결이 끊겼습니다.</strong>
+  <button type="button" aria-label="연결 안내 닫기">닫기</button>
+  <p>편집 중인 내용은 현재 화면에 남아 있습니다. 연결이 복구되면 다시 저장해 주세요.</p>
+</div>
+<div class="connection-status" id="connection-status" role="status" hidden></div>
+<script type="module" src="/app.mjs"></script></body>
 </html>

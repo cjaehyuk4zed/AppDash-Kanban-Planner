@@ -24,7 +24,7 @@ let includeClosedBoardProjects=false;
 let messagePreviewChannel='teams';
 const planner=()=>state.planners.find(p=>p.id===selected&&!p.deletedAt);
 function notify(message,error=false){const t=$('#toast');t.textContent=message;t.className=error?'error':'visible';clearTimeout(notify.timer);notify.timer=setTimeout(()=>{t.className='';},error?6500:2800);}
-async function api(route,method='GET',body){const res=await fetch(route,{method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});const data=await res.json();if(!res.ok){const e=Error(data.error||'요청 실패');e.data=data;e.status=res.status;throw e;}return data;}
+async function api(route,method='GET',body){const res=await fetch(route,{method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});const data=await res.json();if(res.ok||res.status===409)confirmServerConnection();if(!res.ok){const e=Error(data.error||'요청 실패');e.data=data;e.status=res.status;throw e;}return data;}
 let savedState,plannerVersions=new Map(),plannerMetaVersions=new Map(),uiVersion,latestKnownRevision=0,taskWrite=false;
 const failedSettings=new Map();
 const equalValue=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -326,9 +326,70 @@ function hasSettingsDrafts(){
     return edit&&!sameSettings(edit.value,edit.baseline);
   }));
 }
-function storageLabel(){
+const connectionCheckInterval=30000,connectionRetryDelay=3000,connectionFailureLimit=3;
+let connectionFailures=0,connectionConfirmed=0,connectionTimer,checkingConnection=false,recheckConnection=false;
+function updateSidebarStatus(){
   const sidebar=$('#save-state');
-  if(sidebar)sidebar.textContent=saveError?'저장 실패 · 입력 유지':saving?'저장 중…':hasSettingsDrafts()?'적용 전 변경사항':'모든 변경 저장됨';
+  const disconnected=connectionFailures>=connectionFailureLimit;
+  const compact=$('#connection-status');
+  const compactLabel=disconnected?'서버 연결 끊김':'';
+  if(compact.textContent!==compactLabel)compact.textContent=compactLabel;
+  compact.hidden=!disconnected;
+  if(!sidebar)return;
+  const label=disconnected?'서버 연결 끊김':saveError?'저장 실패 · 입력 유지':
+    saving?'저장 중…':hasSettingsDrafts()?'적용 전 변경사항':'모든 변경 저장됨';
+  if(sidebar.textContent!==label)sidebar.textContent=label;
+}
+function scheduleConnectionCheck(delay){
+  clearTimeout(connectionTimer);
+  connectionTimer=setTimeout(checkServerConnection,delay);
+}
+function confirmServerConnection(){
+  connectionConfirmed++;
+  if(!connectionFailures)return;
+  connectionFailures=0;
+  $('#connection-notice').hidden=true;
+  scheduleConnectionCheck(connectionCheckInterval);
+  updateSidebarStatus();
+}
+async function checkServerConnection(){
+  if(!state)return;
+  if(checkingConnection){
+    recheckConnection=true;
+    return;
+  }
+  clearTimeout(connectionTimer);
+  checkingConnection=true;
+  const confirmedBeforeProbe=connectionConfirmed;
+  let reachable=false;
+  try{
+    const response=await fetch('/api/ready',{cache:'no-store',signal:AbortSignal.timeout(4000)});
+    reachable=response.ok&&(await response.json())?.ready===true;
+  }catch{}finally{
+    const recheck=recheckConnection;
+    recheckConnection=false;
+    checkingConnection=false;
+    const confirmedDuringProbe=confirmedBeforeProbe!==connectionConfirmed;
+    if(reachable||confirmedDuringProbe){
+      confirmServerConnection();
+      scheduleConnectionCheck(recheck&&!reachable?0:connectionCheckInterval);
+    }else{
+      if(connectionFailures<connectionFailureLimit&&++connectionFailures===connectionFailureLimit){
+        $('#connection-notice').hidden=false;
+        updateSidebarStatus();
+      }
+      const retrying=connectionFailures<connectionFailureLimit;
+      scheduleConnectionCheck(retrying?connectionRetryDelay:recheck?0:connectionCheckInterval);
+    }
+  }
+}
+function checkConnectionOnReturn(){
+  // Keep the two retry attempts spaced apart, even when several browser events arrive together.
+  if(!checkingConnection&&connectionFailures>0&&connectionFailures<connectionFailureLimit)return;
+  checkServerConnection();
+}
+function storageLabel(){
+  updateSidebarStatus();
   const general=$('#general-save-state');
   if(general)general.textContent=saveError?'저장 실패':autoSaving?'저장 중…':'저장됨';
   const detail=$('#storage-detail');
@@ -368,7 +429,7 @@ function render({keepFilterPanel=false}={}){
   const colors=p?.appearance.colors||palettes[0].colors;
   ['--site','--sidebar','--bucket','--popup'].forEach((key,i)=>document.documentElement.style.setProperty(key,colors[i]));document.documentElement.style.setProperty('--bucket-width',`${p?.appearance.width||340}px`);
   const count=state.planners.filter(p=>!p.deletedAt).length,current=menus.find(x=>x[0]===view);
-  $('#app').innerHTML=`<aside class="sidebar ${state.ui.collapsed?'collapsed':''}"><div class="sidebar-top">${ib('collapse','collapse','사이드바 확장·축소')}</div><button class="brand" data-action="home" title="Planner 홈"><img src="/icon.svg" alt=""><span><strong>${esc(p?.name||'Kanban Planner')}</strong><small>${esc(p?.description||'Kanban planner')}</small></span></button><div class="workspace-label">WORKSPACE</div><nav>${btn('home',`${icon('home')}<span>내 Planner</span><b>${count}</b>`,{cls:view==='home'?'active':'',title:'내 Planner'})}${view==='home'?'':`<div class="nav-divider"></div>${menus.filter(([id])=>id!=='projects'||status.projects).map(([id,ic,name])=>btn('nav',`${icon(ic)}<span>${name}</span>`,{id,cls:view===id?'active':'',title:name})).join('')}`}</nav><div class="sidebar-bottom"><span class="status-dot"></span><span id="save-state"></span><small>LOCAL WORKSPACE</small></div></aside>
+  $('#app').innerHTML=`<aside class="sidebar ${state.ui.collapsed?'collapsed':''}"><div class="sidebar-top">${ib('collapse','collapse','사이드바 확장·축소')}</div><button class="brand" data-action="home" title="Planner 홈"><img src="/icon.svg" alt=""><span><strong>${esc(p?.name||'Kanban Planner')}</strong><small>${esc(p?.description||'Kanban planner')}</small></span></button><div class="workspace-label">WORKSPACE</div><nav>${btn('home',`${icon('home')}<span>내 Planner</span><b>${count}</b>`,{cls:view==='home'?'active':'',title:'내 Planner'})}${view==='home'?'':`<div class="nav-divider"></div>${menus.filter(([id])=>id!=='projects'||status.projects).map(([id,ic,name])=>btn('nav',`${icon(ic)}<span>${name}</span>`,{id,cls:view===id?'active':'',title:name})).join('')}`}</nav><div class="sidebar-bottom"><span class="status-dot"></span><span id="save-state" role="status"></span><small>LOCAL WORKSPACE</small></div></aside>
   <main><header><div><div class="eyebrow">${view==='home'?'YOUR PERSONAL WORKSPACE':esc(p.name)}</div><h1>${view==='home'?'Planner':current[2]}</h1><p>${view==='home'?(trash?'30일 보관':'워크스페이스'):current[3]}</p></div><div class="toolbar">${view==='home'?(trash?'':btn('planner-new',icon('plus')+'새 Planner',{cls:'primary'})):view==='projects'?btn('project-new',icon('plus')+'새 목표',{cls:'primary'}):view==='settings'?'':view==='task-trash'?btn('task-trash-empty','휴지통 비우기',{cls:'danger',disabled:!p.taskTrash?.length}):`${btn('sort',icon('sort')+'정렬',{cls:p.sort!=='manual'?'selected':''})}${btn('filter',icon('filter')+'필터'+(filtersActive(p)?'<i class="active-dot"></i>':''),{cls:filtersActive(p)?'selected':''})}${view==='board'?btn('bucket-new',icon('plus')+'버킷'):''}${btn('task-new',icon('plus')+'Task',{cls:'primary'})}`}</div></header><div class="settings-recovery" id="settings-recovery" hidden><span role="status"></span>${btn('save-retry','내 설정 다시 적용')}${btn('save-discard','미저장 설정 취소')}</div><section id="content" class="content ${view}">${p&&!['projects','home','settings','task-trash'].includes(view)?activeFilterChips(p):''}${view==='home'?home()+(count?'':backupPanel()):view==='projects'?projectsView(p):view==='board'?board(p):view==='calendar'?calendar(p):view==='timeline'?timeline(p):view==='chart'?charts(p):view==='list'?table(p):view==='task-trash'?taskTrashView(p):settings(p)}</section><footer><span>Kanban Planner</span><span>생각을 정리하고, 다음으로 나아가세요.</span></footer></main>`;
   const sidebar=$('.sidebar');
   sidebar.scrollTop=sidebarScroll;
@@ -1939,10 +2000,14 @@ document.addEventListener('keydown',e=>{
     const radios=candidates.filter(el=>el.type==='radio'&&el.name);
     const focusable=candidates.filter(el=>!radios.includes(el)||el.checked||
       !radios.some(radio=>radio!==el&&radio.name===el.name&&radio.form===el.form&&(radio.checked||radio===document.activeElement)));
+    const noticeButton=!$('#confirm')&&!$('#connection-notice').hidden?$('#connection-notice button'):null;
+    if(noticeButton)focusable.push(noticeButton);
     const first=focusable[0],last=focusable.at(-1);
-    if(!root.contains(document.activeElement)){e.preventDefault();(e.shiftKey?last:first)?.focus();}
+    if(!root.contains(document.activeElement)&&document.activeElement!==noticeButton){e.preventDefault();(e.shiftKey?last:first)?.focus();}
     else if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}
     else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}
+    else if(noticeButton&&!e.shiftKey&&document.activeElement===focusable.at(-2)){e.preventDefault();noticeButton.focus();}
+    else if(noticeButton&&e.shiftKey&&document.activeElement===noticeButton){e.preventDefault();focusable.at(-2)?.focus();}
   }
 });
 
@@ -1982,6 +2047,15 @@ window.addEventListener('resize',()=>{
 });
 wideProjectView.addEventListener('change',()=>{if(projectPreview)render();});
 try{acceptWorkspace(await api('/api/state'));render();}catch(e){$('#app').innerHTML=`<div class="startup-error"><h1>Planner를 불러올 수 없습니다.</h1><p>${esc(e.message)}</p><p>서버가 실행 중인지 확인한 후 새로고침하세요.</p></div>`;}
+
+window.addEventListener('online',checkConnectionOnReturn);
+window.addEventListener('offline',checkConnectionOnReturn);
+window.addEventListener('focus',checkConnectionOnReturn);
+$('#connection-notice button').addEventListener('click',()=>{
+  $('#connection-notice').hidden=true;
+  if(modal&&!$('#confirm'))$('.dialog')?.querySelector('input,button,select,textarea')?.focus({preventScroll:true});
+});
+scheduleConnectionCheck(connectionCheckInterval);
 
 const canRefresh=()=>state&&!saving&&!taskWrite&&!drag&&!modal&&!busyActions&&!$('#confirm')&&
   !document.activeElement?.matches('[data-form="planner-settings"] input,[data-manage-bucket],[data-label-name]');
