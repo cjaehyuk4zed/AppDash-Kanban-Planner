@@ -336,6 +336,7 @@ function updateSidebarStatus(){
   if(compact.textContent!==compactLabel)compact.textContent=compactLabel;
   compact.hidden=!disconnected;
   if(!sidebar)return;
+  sidebar.closest('.sidebar-bottom').classList.toggle('connection-lost',disconnected);
   const label=disconnected?'서버 연결 끊김':saveError?'저장 실패 · 입력 유지':
     saving?'저장 중…':hasSettingsDrafts()?'적용 전 변경사항':'모든 변경 저장됨';
   if(sidebar.textContent!==label)sidebar.textContent=label;

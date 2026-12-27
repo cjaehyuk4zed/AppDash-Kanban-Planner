@@ -225,3 +225,5 @@ button[aria-expanded="true"]{background:#e2ece4;border-color:#91a68d}.task-card{
 .connection-status{display:none;bottom:12px;z-index:25;padding:6px 10px;font-size:calc(12px + var(--font-size-offset));pointer-events:none}
 body:has(.sidebar.collapsed) .connection-status:not([hidden]){display:block}
 @media(max-width:820px){.connection-status:not([hidden]){display:block}}
+.sidebar-bottom.connection-lost .status-dot,.connection-status::before{background:#b74132}
+.connection-status::before{content:"";display:inline-block;width:7px;height:7px;margin-right:6px;border-radius:50%;vertical-align:1px}
