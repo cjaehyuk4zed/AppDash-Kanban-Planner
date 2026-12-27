@@ -106,6 +106,8 @@ function copiedPlanner(planner,journal,targetId){
   entities(planner.projects);
   for(const project of planner.projects)project.labelId=copyId(project.labelId);
   planner.tasks.forEach(taskIds);
+  for(const entry of planner.taskTrash??[])taskIds(entry.task);
+  if(planner.retiredTaskIds)planner.retiredTaskIds=planner.retiredTaskIds.map(copyId);
   planner.filters.project=filterId(planner.filters.project);
   planner.filters.bucket=filterId(planner.filters.bucket);
   planner.filters.labels=planner.filters.labels.map(copyId);
@@ -129,6 +131,12 @@ function copiedPlanner(planner,journal,targetId){
   }
 }
 
+function resetTaskLifecycle(planner){
+  planner.taskEpoch=uid();
+  for(const task of planner.tasks)task.generation=uid();
+  for(const entry of planner.taskTrash??[])entry.id=uid();
+}
+
 export function prepareImport(current,source,mode,sourcePlanner,targetPlanner){
   const incoming=clone(source);
   if(mode==='replace'&&(sourcePlanner||incoming.scope==='planner'))throw Error('Planner 백업은 새 Planner로 추가하거나 기존 Planner에 복원하세요.');
@@ -138,6 +146,7 @@ export function prepareImport(current,source,mode,sourcePlanner,targetPlanner){
   }
   for(const planner of incoming.state.planners){
     Object.assign(planner.notifications,{teams:false,outlook:false,export:false,exportFolder:''});
+    resetTaskLifecycle(planner);
   }
   const now=new Date().toISOString();
   if(mode==='replace'){

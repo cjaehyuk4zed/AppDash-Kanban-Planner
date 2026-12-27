@@ -137,7 +137,25 @@ export function filtered(p){
     (!f.labels.length||f.labels.some(id=>taskLabels(p,t).includes(id)))
   );
 }
-export function saveTask(p,input,{copy=false,now=new Date().toISOString()}={}) {
+export const TASK_TRASH_RETENTION=30*86400000;
+export const taskEditFields=['title','projectId','bucket','labels','priority','start','due','completed',
+  'completedByProject','checklist','notes','showChecklist','showNotes','order'];
+export const taskReference=task=>({id:task.id,generation:task.generation??null});
+
+export function completedTasksInScope(p,{filters,hideClosedProjects=false,showCompleted=true}){
+  if(!showCompleted)return [];
+  const closed=new Set(hideClosedProjects?p.projects.filter(project=>project.closed).map(project=>project.id):[]);
+  return filtered({...p,filters}).filter(task=>task.completed&&!closed.has(task.projectId));
+}
+
+export function moveTasksToTrash(p,tasks,deletedAt){
+  const ids=new Set(tasks.map(t=>t.id));
+  p.tasks=p.tasks.filter(t=>!ids.has(t.id));
+  p.taskTrash??=[];
+  for(const task of tasks)p.taskTrash.push({id:uid(),deletedAt,task});
+}
+
+export function saveTask(p,input,{copy=false,skipCompletion=false,now=new Date().toISOString()}={}) {
   const old=p.tasks.find(t=>t.id===input.id), t=clone(input);
   t.title=t.title.trim()||old?.title||''; if(!t.title) return null;
   t.checklist=t.checklist.map(c=>({...c,text:c.text.trim()})).filter(c=>c.text);
@@ -153,10 +171,10 @@ export function saveTask(p,input,{copy=false,now=new Date().toISOString()}={}) {
   if(!p.buckets.some(b=>b.id===t.bucket)) t.bucket=p.buckets[0].id;
   if(!old||old.bucket!==t.bucket||copy) t.order=Math.max(-1,...p.tasks.filter(x=>x.bucket===t.bucket).map(x=>x.order))+1;
   t.updatedAt=now;
-  if(copy) {t.id=uid();t.title+=' 복사';t.createdAt=now;t.checklist=t.checklist.map(c=>({...c,id:uid()}));}
-  else if(!old?.completed&&t.completed) {
+  if(copy) {t.id=uid();delete t.generation;t.title+=' 복사';t.createdAt=now;t.checklist=t.checklist.map(c=>({...c,id:uid()}));}
+  else if(!skipCompletion&&!old?.completed&&t.completed) {
     const a=p.completion;
-    if(a.action==='delete') {p.tasks=p.tasks.filter(x=>x.id!==t.id);return null;}
+    if(a.action==='delete') {moveTasksToTrash(p,[t],now);return null;}
     if(a.action==='move'&&p.buckets.some(b=>b.id===a.bucket)) {t.bucket=a.bucket;t.order=Math.max(-1,...p.tasks.filter(x=>x.bucket===t.bucket).map(x=>x.order))+1;}
     if(a.action==='label'&&p.labels.some(l=>l.id===a.label)) t.labels=[a.label];
   }
@@ -293,8 +311,9 @@ export function taskSnapshot(p,t) {const labelIds=taskLabels(p,t);return {id:t.i
 export function changesBetween(before,after,at=new Date().toISOString()) {
   const changes=[];for(const p of after.planners.filter(p=>!p.deletedAt)){
     const old=before.planners.find(x=>x.id===p.id);if(!old||old.deletedAt)continue;
-    for(const id of new Set([...old.tasks.map(t=>t.id),...p.tasks.map(t=>t.id)])){
-      const a=old.tasks.find(t=>t.id===id),b=p.tasks.find(t=>t.id===id),sa=a?taskSnapshot(old,a):null,sb=b?taskSnapshot(p,b):null;
+    const previous=new Map(old.tasks.map(task=>[task.id,task])),current=new Map(p.tasks.map(task=>[task.id,task]));
+    for(const id of new Set([...previous.keys(),...current.keys()])){
+      const a=previous.get(id),b=current.get(id),sa=a?taskSnapshot(old,a):null,sb=b?taskSnapshot(p,b):null;
       if(JSON.stringify(sa)!==JSON.stringify(sb))changes.push({planner:p.id,at,type:!a?'생성':!b?'삭제':'수정',before:a?{task:clone(a),snapshot:sa}:null,after:b?{task:clone(b),snapshot:sb}:null});
     }
   }return changes;

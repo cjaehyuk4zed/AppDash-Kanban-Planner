@@ -9,6 +9,7 @@ import {runtime,tick,deliver,testConnection,pendingReports,createNotificationQue
 import {resolveReportFolder,testReportFolder,writeScheduledReport} from './report-files.mjs';
 import {BACKUP_LIMIT,STORE_SCHEMA,decodeWorkspace,createBackup,backupSummary,prepareImport,atomicWrite,readFolderSource,
   archiveStore,installFolderImport,recoverFolderImports} from './workspace-backup.mjs';
+import {applyTaskOperation,hasExpiredTrash,preserveTaskTrash,purgeTrash,removeTaskHistory,validId} from './task-operations.mjs';
 
 const BASE=path.dirname(fileURLToPath(import.meta.url));
 const PORT=Number(process.env.KANBAN_PORT||4197);
@@ -71,7 +72,36 @@ function validateState(s){
     if(!sorts.some(([mode])=>mode===p.sort))fail();
     for(const b of p.buckets){id(b.id);if(!isString(b.name,160)||!b.name.trim()||b.sort!==null&&!sorts.some(([mode])=>mode===b.sort))fail();}
     for(const l of p.labels){id(l.id);if(!isString(l.name,160)||!/^#[a-f0-9]{6}$/i.test(l.color))fail();}
-    for(const t of p.tasks){id(t.id);if(t.projectId!==null&&!projectIds.has(t.projectId))fail();if(t.completedByProject!==undefined&&(t.completedByProject!==t.projectId||completedProjects.get(t.projectId)!==t.completed))fail();if(!isString(t.title,10000)||!t.title.trim()||!p.buckets.some(b=>b.id===t.bucket)||!['상','중','하'].includes(t.priority)||!Array.isArray(t.labels)||t.labels.some(id=>!p.labels.some(l=>l.id===id))||!isString(t.notes)||!Array.isArray(t.checklist)||!Number.isFinite(t.order)||typeof t.showChecklist!=='boolean'||typeof t.showNotes!=='boolean')fail();for(const d of ['start','due','completed']){if(!isString(t[d],10)||parseDate(t[d])!==t[d])fail();}for(const c of t.checklist){id(c.id);if(!isString(c.text)||typeof c.done!=='boolean')fail();}for(const d of ['createdAt','updatedAt'])if(!isString(t[d])||isNaN(Date.parse(t[d])))fail();}
+    const bucketIds=new Set(p.buckets.map(b=>b.id)),labelIds=new Set(p.labels.map(l=>l.id));
+    const validateTask=(t,trashed=false)=>{
+      id(t.id);
+      if(!isString(t.title,10000)||!t.title.trim()||!validId(t.bucket)||
+        t.projectId!==null&&!validId(t.projectId)||!['상','중','하'].includes(t.priority)||
+        !Array.isArray(t.labels)||!t.labels.every(validId)||!isString(t.notes)||!Array.isArray(t.checklist)||
+        !Number.isFinite(t.order)||typeof t.showChecklist!=='boolean'||typeof t.showNotes!=='boolean'||
+        t.generation!==undefined&&!validId(t.generation))fail();
+      if(t.completedByProject!==undefined&&(t.completedByProject!==t.projectId||!validId(t.completedByProject)||
+        !trashed&&completedProjects.get(t.projectId)!==t.completed))fail();
+      if(!trashed&&(!bucketIds.has(t.bucket)||t.projectId!==null&&!projectIds.has(t.projectId)||
+        t.labels.some(label=>!labelIds.has(label))))fail();
+      for(const d of ['start','due','completed'])if(!isString(t[d],10)||parseDate(t[d])!==t[d])fail();
+      for(const c of t.checklist){id(c.id);if(!isString(c.text)||typeof c.done!=='boolean')fail();}
+      for(const d of ['createdAt','updatedAt'])if(!isString(t[d])||isNaN(Date.parse(t[d])))fail();
+    };
+    for(const t of p.tasks)validateTask(t);
+    if(p.taskEpoch!==undefined&&!validId(p.taskEpoch))fail();
+    if(p.taskTrash!==undefined){
+      if(!Array.isArray(p.taskTrash)||p.taskTrash.length>50000)fail();
+      for(const entry of p.taskTrash){
+        id(entry.id);
+        if(!isString(entry.deletedAt)||isNaN(Date.parse(entry.deletedAt)))fail();
+        validateTask(entry.task,true);
+      }
+    }
+    if(p.retiredTaskIds!==undefined){
+      if(!Array.isArray(p.retiredTaskIds))fail();
+      for(const retired of p.retiredTaskIds)id(retired);
+    }
     if(!p.filters||!Array.isArray(p.filters.labels)||!p.appearance||!Array.isArray(p.appearance.colors)||p.appearance.colors.length!==4||p.appearance.colors.some(c=>!/^#[a-f0-9]{6}([a-f0-9]{2})?$/i.test(c))||!Array.isArray(p.appearance.custom)||p.appearance.custom.length>12||!Number.isFinite(p.appearance.width)||p.appearance.width<260||p.appearance.width>480||!p.completion||!p.notifications)fail();
     validateNotifications(p.notifications);
     const f=p.filters;if(!['all','none'].includes(f.project)&&!projectIds.has(f.project))fail();if(!['all',...p.buckets.map(b=>b.id)].includes(f.bucket)||!['all','상','중','하'].includes(f.priority)||f.labels.some(id=>!p.labels.some(l=>l.id===id)))fail();
@@ -110,7 +140,6 @@ async function loadStore(){
   }
   return saved;
 }
-function purge(s,now=Date.now()){s.planners=s.planners.filter(p=>!p.deletedAt||now-Date.parse(p.deletedAt)<30*86400000);}
 function saveConflict(){
   return Object.assign(Error('다른 화면에서 데이터가 변경되었습니다. 현재 입력은 유지됩니다. 새로고침 전에 필요한 내용을 보관하세요.'),{status:409});
 }
@@ -131,14 +160,29 @@ function checkPlannerSize(planner,version){
   error.status=413;
   throw error;
 }
-async function saveState(state,revision){
+async function purgeStoredTrash(now=Date.now()){
+  if(!hasExpiredTrash(store.state,now))return;
+  const next=clone(store);
+  purgeTrash(next,now);
+  next.revision++;
+  updateVersions(next);
+  await persist(next);
+  store=next;
+}
+async function saveState(state,revision,{legacy=false,retired=new Map()}={}){
   requireRevision(revision);
+  const now=new Date().toISOString();
+  if(legacy){
+    const previous=new Map(store.state.planners.map(p=>[p.id,p]));
+    for(const p of state.planners)preserveTaskTrash(p,previous.get(p.id),now);
+  }
   validateState(state);
   const next=clone(store);
-  purge(state);
-  next.runtime.journal.push(...changesBetween(store.state,state));
-  next.runtime.observedAt=new Date().toISOString();
   next.state=state;
+  purgeTrash(next,Date.parse(now));
+  next.runtime.journal.push(...changesBetween(store.state,next.state,now));
+  removeTaskHistory(next.runtime,retired);
+  next.runtime.observedAt=now;
   next.revision++;
   updateVersions(next);
   await persist(next);
@@ -154,13 +198,38 @@ async function saveWorkspacePart(input){
     state.ui=input.ui;
   }else if(typeof id==='string'&&input.ui===undefined){
     if(input.version!==plannerVersion(id))throw saveConflict();
-    checkPlannerSize(input.planner,previousRevision+1);
     const index=state.planners.findIndex(p=>p.id===id);
+    preserveTaskTrash(input.planner,state.planners[index],new Date().toISOString());
+    checkPlannerSize(input.planner,previousRevision+1);
     if(index<0)state.planners.push(input.planner);
     else state.planners[index]=input.planner;
   }else throw Error('저장할 Planner 또는 화면 설정을 선택하세요.');
   await saveState(state,previousRevision);
   return {previousRevision,revision:store.revision,version:id?plannerVersion(id):store.uiVersion};
+}
+async function saveTasks(input){
+  const now=new Date();
+  await purgeStoredTrash(now.getTime());
+  const previousRevision=store.revision,state=clone(store.state);
+  const planner=state.planners.find(p=>p.id===input.planner&&!p.deletedAt);
+  if(!planner)throw Object.assign(Error('Planner를 찾을 수 없습니다.'),{status:409});
+  let result;
+  try{
+    result=applyTaskOperation(planner,input,now.toISOString());
+  }catch(error){
+    if(error.conflicts){
+      const names=items=>items.map(({id,name})=>({id,name}));
+      error.taskCatalog={buckets:names(planner.buckets),projects:names(planner.projects),labels:names(planner.labels)};
+    }
+    throw error;
+  }
+  const {changed,retired}=result;
+  if(changed){
+    checkPlannerSize(planner,previousRevision+1);
+    await saveState(state,previousRevision,{retired:retired?new Map([[planner.id,retired]]):undefined});
+  }
+  return {changed,planner:store.state.planners.find(p=>p.id===planner.id),previousRevision,revision:store.revision,
+    version:plannerVersion(planner.id),savedAt:store.runtime.observedAt};
 }
 const notificationTests=new Map();
 function makeNotificationTest(planner,notifications,{row,channel}){
@@ -221,6 +290,7 @@ async function backupAction(input,json,res){
   }
   return exclusive(async()=>{
     if(input?.action==='download'){
+      await purgeStoredTrash();
       const text=JSON.stringify(createBackup(store,input.includeConnections===true,input.planner),null,2);
       if(Buffer.byteLength(text)>BACKUP_LIMIT)throw Error('백업이 64 MiB를 초과합니다. 앱 폴더 전체를 복사해 보관하세요.');
       res.setHeader('Content-Disposition',`attachment; filename="kanban-${input.planner?'planner':'backup'}-${day()}.json"`);
@@ -239,6 +309,7 @@ async function backupAction(input,json,res){
     }
     if(folder&&folder.fingerprint!==input.fingerprint)throw Error('이전 앱의 파일이 변경되었습니다. 이전 앱을 종료하고 다시 확인하세요.');
     const next=prepareImport(store,incoming,folder?'replace':input.mode,input.sourcePlanner,input.targetPlanner);
+    purgeTrash(next);
     validateState(next.state);
     const existing=new Map(store.state.planners.map(p=>[p.id,p]));
     for(const planner of next.state.planners){
@@ -268,10 +339,11 @@ const server=http.createServer(async(req,res)=>{
     if(req.method!=='GET'&&(!['http://127.0.0.1:'+PORT,'http://localhost:'+PORT].includes(req.headers.origin)||!req.headers['content-type']?.startsWith('application/json')))return json({error:'같은 앱 화면에서 JSON 요청을 사용하세요.'},403);
     if(!store)return json({ready:false,error:'저장소를 준비하고 있습니다.'},503);
     if(route==='/api/ready'&&req.method==='GET')return json({ready:true,name:'Kanban Planner'});
-    if(route==='/api/state'&&req.method==='GET')return await exclusive(async()=>{const next=clone(store);purge(next.state);if(next.state.planners.length!==store.state.planners.length){next.revision++;updateVersions(next);await persist(next);store=next;}json({state:store.state,revision:store.revision,plannerVersions:Object.fromEntries(store.state.planners.map(p=>[p.id,plannerVersion(p.id)])),uiVersion:store.uiVersion??store.revision,status:{projects:true,projectLabels:true,backups:true,savedAt:store.runtime.observedAt,pending:store.runtime.pending.length,pendingReports:pendingReports(store),delivery:Object.entries(store.runtime.delivery).slice(-30).map(([key,v])=>({key,...v})),reportPath:REPORTS,nativeFolderPicker:process.platform==='win32'}});});
+    if(route==='/api/state'&&req.method==='GET')return await exclusive(async()=>{await purgeStoredTrash();json({state:store.state,revision:store.revision,plannerVersions:Object.fromEntries(store.state.planners.map(p=>[p.id,plannerVersion(p.id)])),uiVersion:store.uiVersion??store.revision,status:{projects:true,projectLabels:true,backups:true,savedAt:store.runtime.observedAt,pending:store.runtime.pending.length,pendingReports:pendingReports(store),delivery:Object.entries(store.runtime.delivery).slice(-30).map(([key,v])=>({key,...v})),reportPath:REPORTS,nativeFolderPicker:process.platform==='win32'}});});
     if(route==='/api/planner'&&req.method==='PUT'){const b=await body(req);return await exclusive(async()=>json(await saveWorkspacePart(b)));}
+    if(route==='/api/tasks'&&req.method==='POST'){const b=await body(req);return await exclusive(async()=>json(await saveTasks(b)));}
     if(route==='/api/backup'&&req.method==='POST')return await backupAction(await body(req,BACKUP_LIMIT+1024),json,res);
-    if(route==='/api/state'&&req.method==='PUT'){const b=await body(req);return await exclusive(async()=>json(await saveState(b.state,b.revision)));}
+    if(route==='/api/state'&&req.method==='PUT'){const b=await body(req);return await exclusive(async()=>json(await saveState(b.state,b.revision,{legacy:true})));}
     if(route==='/api/action'&&req.method==='POST'){
       const b=await body(req);
       if(b.action==='notification-save')return await exclusive(async()=>json(await saveNotifications(b)));
@@ -335,7 +407,7 @@ const server=http.createServer(async(req,res)=>{
     if(route.startsWith('/reports/')){const name=decodeURIComponent(route.slice(9));if(!/^[a-zA-Z0-9_-]+\.txt$/.test(name))return json({error:'잘못된 파일 이름'},400);file=path.join(REPORTS,name);res.setHeader('Content-Disposition',`attachment; filename="${name}"`);}
     else{const files={'/':'index.html','/app.mjs':'app.mjs','/model.mjs':'model.mjs','/styles.css':'styles.css','/icon.svg':'icon.svg','/manifest.webmanifest':'manifest.webmanifest','/icon-44.png':'icon-44.png','/icon-192.png':'icon-192.png','/icon-512.png':'icon-512.png'};if(!files[route])return json({error:'찾을 수 없습니다.'},404);file=path.join(BASE,'public',files[route]);}
     try{const data=await fs.readFile(file);res.writeHead(200,{'Content-Type':mime[path.extname(file)]});res.end(data);}catch(e){if(e.code==='ENOENT')return json({error:'파일을 찾을 수 없습니다.'},404);throw e;}
-  }catch(e){if(!res.headersSent)json({error:e.message?.startsWith('ENOENT')?'파일 작업에 실패했습니다.':e.message||'처리에 실패했습니다.',...(e.notifications&&{notifications:e.notifications})},e.status||400);else res.end();}
+  }catch(e){if(!res.headersSent)json({error:e.message?.startsWith('ENOENT')?'파일 작업에 실패했습니다.':e.message||'처리에 실패했습니다.',...(e.notifications&&{notifications:e.notifications}),...(e.conflicts&&{conflicts:e.conflicts,taskCatalog:e.taskCatalog})},e.status||400);else res.end();}
 });
 try{
   await new Promise((resolve,reject)=>{
@@ -359,14 +431,7 @@ const scheduledNotifications=createNotificationQueue({
 const timer=setInterval(()=>{
   const observedAt=new Date();
   exclusive(async()=>{
-    const next=clone(store);
-    purge(next.state);
-    if(next.state.planners.length!==store.state.planners.length){
-      next.revision++;
-      updateVersions(next);
-      await persist(next);
-      store=next;
-    }
+    await purgeStoredTrash();
     await tick(store,{now:observedAt,writeReport,enqueueNotification:scheduledNotifications.enqueue,checkpoint:()=>persist(store)});
   }).catch(()=>console.error('예약 상태 저장 실패. data/reports 권한을 확인하세요.'));
 },30000);
